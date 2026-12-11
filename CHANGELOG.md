@@ -5,15 +5,44 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.5.1] - 2026-12-11
+## [0.6.0] - 2026-12-11
+
+### Breaking Changes
+
+- Moved `HttpSchema` OpenAPI metadata (`summary`, `description`, `tags`,
+  `hidden`) under `HttpSchemaMeta get meta` so domain fields named
+  `description`, `tags`, `summary`, or `hidden` never collide.
+
+### Security & Hardening
+
+- Added `HttpSchema.maxBodyBytes` for per-route JSON body byte ceilings (`413`),
+  capped by `LiteServer.maxRequestSize` on both `Content-Length` and chunked
+  streams.
+- Capped collected schema validation errors at 32 to prevent `400` response
+  amplification on payloads with thousands of invalid keys/items.
+- Startup validation now rejects missing `FieldSource.path` parameters,
+  duplicate `(source, name)` fields, non-scalar path field types
+  (`array`/`object`), and invalid `maxBodyBytes <= 0` with
+  `ArgumentError`/`RangeError`.
 
 ### Added
 
 - `FieldSource.path` for `HttpField` / `HttpSchema` to validate and type-parse
   route path parameters (including inherited parent `<param>` segments on nested
-  routes) before the handler runs.
-- `OpenApiGenerator` now reflects `FieldSource.path` types, constraints, and
+  routes).
+- `HttpSchema.validate(List<String> errors)` cross-field validation hook.
+- `HttpRoute.typedGet`, `.typedPost`, `.typedPut`, `.typedPatch`, and
+  `.typedDelete` shorthands.
+- `OpenApiGenerator` reflects `FieldSource.path` types, constraints, and
   descriptions directly on OpenAPI path parameters.
+
+### Changed
+
+- `HttpField.errorMessage` now applies to all built-in type/constraint checks
+  (including required/duplicate header/nested checks) as well as custom
+  `validator` failures.
+- Body-free `HttpSchema` routes (`path`/`query`/`header` only) run synchronously
+  with zero `Future` or body-list allocation.
 
 ## [0.5.0] - 2026-12-11
 

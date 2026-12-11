@@ -1,26 +1,26 @@
 # lite_server
 
-Lightweight, hardened `HttpServer` wrapper for Dart with method-aware routing, nested controllers, static file serving, and built-in security defaults.
+Lightweight, hardened `HttpServer` wrapper for Dart with method-aware routing, nested controllers, typed request schemas, static file serving, and opt-in OpenAPI / Scalar docs.
 
 ## Install
 
 ```yaml
 dependencies:
-  lite_server: ^0.5.1
+  lite_server: ^0.6.0
 ```
 
 ## Request Pipeline
 
 ```text
 HttpRequest
-  -> Concurrency limit (503) -> URI length check (414) -> Content-Length check (413)
+  -> Concurrency cap (503) -> URI length (414) -> Content-Length (413)
   -> Global HttpControllers (SecurityHeaders, Logger, CORS, CSRF, ...)
   -> Route match: Literal -> Dynamic (<param>) -> Static mount (longest prefix)
      -> No match: 405 (with Allow) | onRouteNotFound | 404
   -> Inherited Route HttpControllers
-  -> Optional HttpSchema validation (400 JSON on error; skipped if no schema)
-  -> Route Handler (HttpRequest, HttpRoutePayload)
-  -> Error mapping: 408 timeout | 413 too large | 400 bad request | onError | 500
+  -> Optional HttpSchema validation (skipped when route has no schema)
+  -> Route Handler (HttpRequest, HttpRoutePayload[, Schema])
+  -> Error mapping: 408 timeout | 413 too large | 400 validation/bad request | onError | 500
 ```
 
 ## Quick Start
@@ -30,6 +30,25 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:lite_server/lite_server.dart';
+
+class UpdateUserSchema extends HttpSchema {
+  final HttpField<int> id = HttpField.integer('id', source: FieldSource.path, min: 1);
+  final HttpField<bool> notify = HttpField.boolean('notify', source: FieldSource.query, required: false, defaultValue: false);
+  final HttpField<String> email = HttpField.string('email', maxLength: 120);
+  final HttpField<String> description = HttpField.string('description', minLength: 3, required: false);
+
+  @override
+  int get maxBodyBytes => 64 * 1024;
+
+  @override
+  HttpSchemaMeta get meta => const HttpSchemaMeta(
+        summary: 'Update user',
+        tags: ['users'],
+      );
+
+  @override
+  List<HttpField<Object?>> get fields => [id, notify, email, description];
+}
 
 Future<void> main() async {
   final app = LiteServer(
@@ -46,19 +65,15 @@ Future<void> main() async {
         path: '/api',
         controllers: [AuthController()],
         routes: [
-          HttpRoute.get(
+          HttpRoute.typedPost<UpdateUserSchema>(
             path: 'users/<id>',
-            handler: (req, payload) => req.response.json({
-              'id': payload.parameter('id'),
+            schema: UpdateUserSchema.new,
+            handler: (req, payload, input) => req.response.json({
+              'id': input.id.value,
+              'email': input.email.value,
+              'notify': input.notify.value,
               'user': payload.extra<String>('user'),
             }),
-          ),
-          HttpRoute.post(
-            path: 'users/<id>',
-            handler: (req, payload) async {
-              final body = await req.readBodyAsJson<Map<String, Object?>>();
-              await req.response.json({'id': payload.parameter('id'), ...body});
-            },
           ),
           HttpRoute.post(
             path: 'upload',
@@ -99,9 +114,7 @@ Future<void> _serve(LiteServer app) async {
   app.listen(
     server,
     controllers: [
-      const SecurityHeadersController(
-        hstsMaxAge: Duration(days: 365),
-      ),
+      const SecurityHeadersController(hstsMaxAge: Duration(days: 365)),
       LoggerController(
         level: LogLevel.errors,
         trustedProxies: const {'127.0.0.1'},
@@ -126,22 +139,38 @@ Future<void> _serve(LiteServer app) async {
 | Option | Default | Description |
 | --- | --- | --- |
 | `routes` | `const []` | Route tree (`HttpRoute`, `HttpRoute.group`, `HttpStaticRoute`) |
-| `maxRequestSize` | `10MB` | Body byte limit enforced on `Content-Length` and stream reads (`413`) |
+| `maxRequestSize` | `10MB` | Global body ceiling enforced on `Content-Length` and stream reads (`413`) |
 | `maxUriLength` | `8KB` | Max URI length before routing (`414`) |
-| `maxConcurrentRequests` | `null` | Per-isolate active request cap; excess gets `503` |
+| `maxConcurrentRequests` | `null` | Per-isolate active request cap; excess receives `503` |
 | `requestTimeout` | `30s` | Per-request timeout (`408`); `null` disables timeout (e.g. SSE) |
 | `onRouteNotFound` | `null` | Custom `404` handler |
 | `onError` | `null` | Async `HttpErrorCallback` for unhandled `500` errors |
 
 - `listen(HttpServer, {controllers, onError, logStartup = true})` returns `StreamSubscription<HttpRequest>`.
-- Duplicate path+method definitions (including structurally identical placeholders like `/user/<id>` and `/user/<name>`) throw `ArgumentError` at startup.
+- Introspection: `registeredPaths`, `routesInfo`, `activeRequests`.
+- Startup checks throw `ArgumentError`/`RangeError` on duplicate routes (including `/user/<id>` vs `/user/<name>`), invalid limits, duplicate schema fields, or mismatched `FieldSource.path` names.
 
 ### Routing
 
 - Constructors: `HttpRoute`, `HttpRoute.group`, `.get`, `.post`, `.put`, `.patch`, `.delete`, `.head`, `.options`, `.all`.
+- Typed schema shorthands: `HttpRoute.typed`, `.typedGet`, `.typedPost`, `.typedPut`, `.typedPatch`, `.typedDelete`.
 - Top-level paths start with `/`; nested child paths do not. Trailing slashes are normalized.
-- Placeholders (`<id>`) match a single path segment and percent-decode values into `payload.parameter('id')`.
-- Route-level `controllers` run in order and are inherited by all nested routes.
+- Placeholders (`<id>`) match one segment, percent-decode into `payload.parameter('id')`, and are inherited by nested routes (`/user/<id>/detail`).
+- `controllers` are inherited by all nested routes; `schema` applies only to the route it is attached to.
+
+### Typed Request Schema (`HttpSchema`)
+
+Optional per-route validation. Routes without `schema` accept any payload; routes with `schema` instantiate a fresh schema per request (`MySchema.new`) for concurrency safety.
+
+- **Fields:** `HttpField.string`, `.integer`, `.number`, `.boolean`, `.list<E>`, `.object` — all support `errorMessage` (applies to built-in and custom checks) and `validator: (T v) => T?` (non-null becomes `.value`, `null` rejects with `400`).
+- **Sources:** `FieldSource.body` (default), `FieldSource.query`, `FieldSource.header`, `FieldSource.path`.
+- **Hooks:**
+  - `int? get maxBodyBytes => null` — per-route body byte limit (`413`, capped by `LiteServer.maxRequestSize`).
+  - `bool get allowUnknownBodyFields => false` — reject unexpected JSON keys (`400`).
+  - `bool get useSchemaError => true` — `false` returns a bare empty `400`.
+  - `HttpSchemaMeta get meta` — OpenAPI metadata (`summary`, `description`, `tags`, `hidden`), separated so domain fields named `description`/`tags` never collide.
+  - `FutureOr<void> validate(List<String> errors)` — cross-field validation hook run after field checks pass.
+  - `FutureOr<void> onValidationError(HttpRequest, List<String>)` — override to customize error status/format.
 
 ### `HttpStaticRoute`
 
@@ -151,8 +180,8 @@ Future<void> _serve(LiteServer app) async {
 | `directoryPath` | required | Local directory to serve |
 | `methods` | `{'GET', 'HEAD'}` | Allowed HTTP methods |
 | `defaultDocument` | `null` | Index file for directory requests (e.g. `'index.html'`) |
-| `listDirectory` | `false` | Render HTML directory listing (escaped, CSP-protected) |
-| `serveDotfiles` | `false` | Block `.env`, `.git/...`, and any dot-prefixed segment when `false` |
+| `listDirectory` | `false` | Render HTML directory listing (escaped, CSP-protected, hides dotfiles & escaping symlinks) |
+| `serveDotfiles` | `false` | Blocks `.env`, `.git/...`, and any dot-prefixed segment |
 | `allowedExtensions` | `const {}` | Extension allowlist (case-insensitive, dot optional) |
 | `cacheControl` | `null` | Optional `Cache-Control` header value |
 
@@ -163,44 +192,13 @@ Supports `Last-Modified` / `If-Modified-Since` (`304`), `X-Content-Type-Options:
 | Controller | Purpose | Key Options |
 | --- | --- | --- |
 | `SecurityHeadersController` | Defensive headers (`nosniff`, `X-Frame-Options`, `Referrer-Policy`, `COOP`, optional `CSP`/`HSTS`), strips `Server` & `X-XSS-Protection` | `frameOptions`, `contentSecurityPolicy`, `hstsMaxAge`, `removeServerHeader` |
-| `CorsOriginController` | Strict CORS + preflight handling (`allowCredentials` defaults to `false`; rejects `*` + `allowCredentials: true` and `Origin: null`) | `allowedOrigins`, `allowedMethods`, `allowedHeaders`, `allowCredentials`, `maxAge`, `exposeHeaders` |
-| `CsrfController` | Stateless CSRF guard for unsafe methods using `Sec-Fetch-Site` + `Origin`/`Referer` vs `Host` | `trustedOrigins`, `safeMethods`, `allowMissingOrigin`, `onRejected` |
-| `LoggerController` | Sanitized request/error logs (strips CRLF & ANSI), omits query strings by default, ISO daily files (`YYYY-MM-DD.log`) with size rotation | `level`, `path`, `printLogs`, `onLog`, `trustedProxies`, `includeQuery`, `skipPaths`, `maxFileSize` |
-
-### Typed Request Schema (`HttpSchema`)
-
-Optional per-route validation. Routes without `schema` accept any payload; routes with `schema` enforce types, constraints, and reject unknown body keys (`400` JSON) before the handler runs.
-
-```dart
-class CreateUserSchema extends HttpSchema {
-  final notify = HttpField.boolean('notify', source: FieldSource.query, required: false);
-  final email = HttpField.string('email', maxLength: 120);
-  final age = HttpField.integer('age', min: 18, max: 120);
-
-  @override
-  List<HttpField<Object?>> get fields => [notify, email, age];
-}
-
-// Pass the factory tear-off (CreateUserSchema.new) for per-request isolation:
-HttpRoute.typed<CreateUserSchema>(
-  path: '/users',
-  methods: const {'POST'},
-  schema: CreateUserSchema.new,
-  handler: (req, payload, input) => req.response.json({
-    'email': input.email.value,
-    'age': input.age.value,
-    'notify': input.notify.valueOrNull,
-  }),
-);
-```
-
-- Supported fields: `HttpField.string`, `.integer`, `.number`, `.boolean`, `.list<E>`, `.object` (all support `validator: (v) => ...` — returning non-null sets the value, returning `null` rejects with `400`).
-- Sources: `FieldSource.body` (default), `FieldSource.query`, `FieldSource.header`, `FieldSource.path` (validates & types `<param>` segments, including inherited parent path params).
-- Schema hooks: `allowUnknownBodyFields` (default `false`), `useSchemaError` (default `true`; set `false` for bare empty `400`), and `onValidationError(request, errors)` for custom error responses.
+| `CorsOriginController` | Strict CORS + preflight (`allowCredentials` defaults to `false`; rejects `*` + credentials and `Origin: null`; emits `Vary: Origin` on allowlisted configs) | `allowedOrigins`, `allowedMethods`, `allowedHeaders`, `allowCredentials`, `maxAge`, `exposeHeaders` |
+| `CsrfController` | Stateless CSRF guard for unsafe methods (`Sec-Fetch-Site` + `Origin`/`Referer` vs `Host`, rejects duplicate security headers) | `trustedOrigins`, `safeMethods`, `allowMissingOrigin`, `onRejected` |
+| `LoggerController` | Sanitized logs (CRLF + ANSI strip), omits query strings by default, ISO daily files (`YYYY-MM-DD.log`) with size rotation | `level`, `path`, `printLogs`, `onLog`, `trustedProxies`, `includeQuery`, `skipPaths`, `maxFileSize` |
 
 ### Auto OpenAPI / Scalar Docs (Opt-in)
 
-Separate export (`package:lite_server/docs.dart`) that scans `LiteServer.routesInfo` and attached `HttpSchema` definitions with zero manual annotations. Mount only in dev or behind an auth controller.
+Separate export (`package:lite_server/docs.dart`) scanning `LiteServer.routesInfo` and attached `HttpSchema` definitions. Mount only in dev or behind an auth controller.
 
 ```dart
 import 'package:lite_server/docs.dart';
@@ -211,7 +209,7 @@ app.listen(
     DocsController(app, path: '/docs', title: 'My API'),
   ],
 );
-// GET /docs              -> Scalar UI
+// GET /docs              -> Scalar UI (with scoped CSP)
 // GET /docs/openapi.json -> OpenAPI 3.1 JSON
 ```
 
@@ -221,8 +219,8 @@ app.listen(
 class AuthController extends HttpController {
   @override
   Future<HttpControllerBehavior> onRequest(HttpRequest request) async {
-    final token = request.headers.value(HttpHeaders.authorizationHeader);
-    if (token == null) {
+    final values = request.headers[HttpHeaders.authorizationHeader];
+    if (values == null || values.length != 1) {
       await request.response.unauthorized(message: 'Missing token');
       return const HttpControllerBehavior.revoke();
     }

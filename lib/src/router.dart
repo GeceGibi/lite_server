@@ -117,6 +117,106 @@ class HttpRoute {
     );
   }
 
+  static HttpRoute typedGet<S extends HttpSchema>({
+    required String path,
+    required HttpSchemaFactory<S> schema,
+    required FutureOr<void> Function(
+      HttpRequest request,
+      HttpRoutePayload payload,
+      S input,
+    ) handler,
+    List<HttpController>? controllers,
+    List<HttpRoute>? routes,
+  }) =>
+      typed<S>(
+        path: path,
+        methods: const {'GET'},
+        schema: schema,
+        handler: handler,
+        controllers: controllers,
+        routes: routes,
+      );
+
+  static HttpRoute typedPost<S extends HttpSchema>({
+    required String path,
+    required HttpSchemaFactory<S> schema,
+    required FutureOr<void> Function(
+      HttpRequest request,
+      HttpRoutePayload payload,
+      S input,
+    ) handler,
+    List<HttpController>? controllers,
+    List<HttpRoute>? routes,
+  }) =>
+      typed<S>(
+        path: path,
+        methods: const {'POST'},
+        schema: schema,
+        handler: handler,
+        controllers: controllers,
+        routes: routes,
+      );
+
+  static HttpRoute typedPut<S extends HttpSchema>({
+    required String path,
+    required HttpSchemaFactory<S> schema,
+    required FutureOr<void> Function(
+      HttpRequest request,
+      HttpRoutePayload payload,
+      S input,
+    ) handler,
+    List<HttpController>? controllers,
+    List<HttpRoute>? routes,
+  }) =>
+      typed<S>(
+        path: path,
+        methods: const {'PUT'},
+        schema: schema,
+        handler: handler,
+        controllers: controllers,
+        routes: routes,
+      );
+
+  static HttpRoute typedPatch<S extends HttpSchema>({
+    required String path,
+    required HttpSchemaFactory<S> schema,
+    required FutureOr<void> Function(
+      HttpRequest request,
+      HttpRoutePayload payload,
+      S input,
+    ) handler,
+    List<HttpController>? controllers,
+    List<HttpRoute>? routes,
+  }) =>
+      typed<S>(
+        path: path,
+        methods: const {'PATCH'},
+        schema: schema,
+        handler: handler,
+        controllers: controllers,
+        routes: routes,
+      );
+
+  static HttpRoute typedDelete<S extends HttpSchema>({
+    required String path,
+    required HttpSchemaFactory<S> schema,
+    required FutureOr<void> Function(
+      HttpRequest request,
+      HttpRoutePayload payload,
+      S input,
+    ) handler,
+    List<HttpController>? controllers,
+    List<HttpRoute>? routes,
+  }) =>
+      typed<S>(
+        path: path,
+        methods: const {'DELETE'},
+        schema: schema,
+        handler: handler,
+        controllers: controllers,
+        routes: routes,
+      );
+
   /// Absolute path for top level routes (`/users`), relative for nested ones
   /// (`users`). May contain `<name>` placeholders.
   final String path;

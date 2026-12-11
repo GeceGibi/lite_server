@@ -21,10 +21,10 @@ class _UserSchema extends HttpSchema {
   final HttpField<int> age = HttpField.integer('age', min: 18);
 
   @override
-  String get summary => 'Update user';
-
-  @override
-  List<String> get tags => const ['users'];
+  HttpSchemaMeta get meta => const HttpSchemaMeta(
+        summary: 'Update user',
+        tags: ['users'],
+      );
 
   @override
   List<HttpField<Object?>> get fields => [id, verbose, email, age];
@@ -32,7 +32,7 @@ class _UserSchema extends HttpSchema {
 
 class _HiddenSchema extends HttpSchema {
   @override
-  bool get hidden => true;
+  HttpSchemaMeta get meta => const HttpSchemaMeta(hidden: true);
 
   @override
   List<HttpField<Object?>> get fields => const [];

@@ -13,7 +13,50 @@ class _HttpRouteMapper {
         },
         canonicalPath = _HttpUtils.canonicalPath(path),
         _compiled = _HttpUtils.compile(path),
-        schemaSample = route.schema?.call();
+        schemaSample = route.schema?.call() {
+    _validateSchemaConfig();
+  }
+
+  void _validateSchemaConfig() {
+    final sample = schemaSample;
+    if (sample == null) {
+      return;
+    }
+
+    final maxBytes = sample.maxBodyBytes;
+    if (maxBytes != null && maxBytes <= 0) {
+      throw RangeError.value(maxBytes, 'maxBodyBytes', 'must be > 0');
+    }
+
+    final seen = <(FieldSource, String)>{};
+    for (final field in sample.fields) {
+      if (!seen.add((field.source, field.name))) {
+        throw ArgumentError.value(
+          field.name,
+          'schema',
+          'duplicate ${field.source.name} field "${field.name}" on "$path"',
+        );
+      }
+
+      if (field.source == FieldSource.path) {
+        if (!parameterNames.contains(field.name)) {
+          throw ArgumentError.value(
+            field.name,
+            'schema',
+            'path field "${field.name}" not found in route "$path" '
+                '(parameters: ${parameterNames.join(', ')})',
+          );
+        }
+        if (field.jsonType == 'array' || field.jsonType == 'object') {
+          throw ArgumentError.value(
+            field.name,
+            'schema',
+            'path field "${field.name}" cannot have type "${field.jsonType}"',
+          );
+        }
+      }
+    }
+  }
 
   final HttpRoute route;
   final List<HttpController> controllers;

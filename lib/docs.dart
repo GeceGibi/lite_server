@@ -26,7 +26,7 @@ abstract final class OpenApiGenerator {
       }
 
       final schema = info.schema;
-      if (schema != null && schema.hidden) {
+      if (schema != null && schema.meta.hidden) {
         continue;
       }
 
@@ -129,10 +129,11 @@ abstract final class OpenApiGenerator {
       }
     }
 
+    final meta = schema?.meta;
     final operation = <String, Object?>{
-      if (schema?.summary != null) 'summary': schema!.summary,
-      if (schema?.description != null) 'description': schema!.description,
-      if (schema != null && schema.tags.isNotEmpty) 'tags': schema.tags,
+      if (meta?.summary != null) 'summary': meta!.summary,
+      if (meta?.description != null) 'description': meta!.description,
+      if (meta != null && meta.tags.isNotEmpty) 'tags': meta.tags,
       if (parameters.isNotEmpty) 'parameters': parameters,
       if (bodyProperties.isNotEmpty)
         'requestBody': {

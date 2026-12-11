@@ -111,14 +111,81 @@ class _UserDetailPathSchema extends HttpSchema {
     source: FieldSource.path,
     min: 1,
   );
+
+  @override
+  List<HttpField<Object?>> get fields => [id];
+}
+
+class _UserStatusPathSchema extends _UserDetailPathSchema {
   final HttpField<bool> active = HttpField.boolean(
     'active',
     source: FieldSource.path,
-    required: false,
   );
 
   @override
-  List<HttpField<Object?>> get fields => [id, active];
+  List<HttpField<Object?>> get fields => [...super.fields, active];
+}
+
+class _SmallPostSchema extends HttpSchema {
+  final HttpField<String> description = HttpField.string(
+    'description',
+    minLength: 3,
+    errorMessage: 'Description must be at least 3 chars',
+  );
+  final HttpField<List<String>> tags = HttpField.list<String>(
+    'tags',
+    item: HttpField.string('tag', enumValues: ['news', 'tech']),
+    required: false,
+  );
+  final HttpField<int> minScore =
+      HttpField.integer('minScore', required: false);
+  final HttpField<int> maxScore =
+      HttpField.integer('maxScore', required: false);
+
+  @override
+  int get maxBodyBytes => 128;
+
+  @override
+  HttpSchemaMeta get meta => const HttpSchemaMeta(
+        summary: 'Create post',
+        tags: ['posts'],
+      );
+
+  @override
+  List<HttpField<Object?>> get fields => [
+        description,
+        tags,
+        minScore,
+        maxScore,
+      ];
+
+  @override
+  void validate(List<String> errors) {
+    final min = minScore.valueOrNull;
+    final max = maxScore.valueOrNull;
+    if (min != null && max != null && min > max) {
+      errors.add('minScore must be <= maxScore');
+    }
+  }
+}
+
+class _DuplicateFieldSchema extends HttpSchema {
+  final HttpField<String> a = HttpField.string('dup');
+  final HttpField<String> b = HttpField.string('dup');
+
+  @override
+  List<HttpField<Object?>> get fields => [a, b];
+}
+
+class _InvalidPathTypeSchema extends HttpSchema {
+  final HttpField<List<String>> id = HttpField.list<String>(
+    'id',
+    item: HttpField.string('item'),
+    source: FieldSource.path,
+  );
+
+  @override
+  List<HttpField<Object?>> get fields => [id];
 }
 
 void main() {
@@ -445,19 +512,17 @@ void main() {
               schema: _CreateUserSchema.new,
               handler: (req, _) => req.response.ok(),
               routes: [
-                HttpRoute.typed<_UserDetailPathSchema>(
+                HttpRoute.typedGet<_UserDetailPathSchema>(
                   path: 'detail',
-                  methods: const {'GET'},
                   schema: _UserDetailPathSchema.new,
                   handler: (req, _, input) => req.response.json({
                     'id': input.id.value,
                     'doubled': input.id.value * 2,
                   }),
                 ),
-                HttpRoute.typed<_UserDetailPathSchema>(
+                HttpRoute.typedGet<_UserStatusPathSchema>(
                   path: 'status/<active>',
-                  methods: const {'GET'},
-                  schema: _UserDetailPathSchema.new,
+                  schema: _UserStatusPathSchema.new,
                   handler: (req, _, input) => req.response.json({
                     'id': input.id.value,
                     'active': input.active.value,
@@ -483,6 +548,159 @@ void main() {
 
       final invalidMin = await server.get('/user/0/detail');
       expect(invalidMin.statusCode, HttpStatus.badRequest);
+    });
+
+    test('rejects missing FieldSource.path parameter name at startup', () {
+      expect(
+        () => LiteServer(
+          routes: [
+            HttpRoute.typedGet<_UserDetailPathSchema>(
+              path: '/user/<uid>',
+              schema: _UserDetailPathSchema.new,
+              handler: (req, _, input) => req.response.ok(),
+            ),
+          ],
+        ),
+        throwsA(isA<ArgumentError>()),
+      );
+    });
+
+    test('rejects duplicate schema fields and non-scalar path types at startup',
+        () {
+      expect(
+        () => LiteServer(
+          routes: [
+            HttpRoute.post(
+              path: '/dup',
+              schema: _DuplicateFieldSchema.new,
+              handler: (req, _) => req.response.ok(),
+            ),
+          ],
+        ),
+        throwsA(isA<ArgumentError>()),
+      );
+
+      expect(
+        () => LiteServer(
+          routes: [
+            HttpRoute.get(
+              path: '/user/<id>',
+              schema: _InvalidPathTypeSchema.new,
+              handler: (req, _) => req.response.ok(),
+            ),
+          ],
+        ),
+        throwsA(isA<ArgumentError>()),
+      );
+    });
+
+    test('caps collected validation errors to prevent response amplification',
+        () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.post(
+              path: '/users',
+              schema: _CreateUserSchema.new,
+              handler: (req, _) => req.response.ok(),
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final payload = <String, Object?>{
+        'email': 'ada@example.com',
+        'age': 25,
+        for (var i = 0; i < 100; i++) 'u$i': 1,
+      };
+
+      final res = await server.send(
+        'POST',
+        '/users',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode(payload),
+      );
+
+      expect(res.statusCode, HttpStatus.badRequest);
+      final details = (res.json! as Map)['details']! as List;
+      expect(details.length, lessThanOrEqualTo(32));
+    });
+
+    test('enforces maxBodyBytes, built-in errorMessage, meta, and validate()',
+        () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.typedPost<_SmallPostSchema>(
+              path: '/posts',
+              schema: _SmallPostSchema.new,
+              handler: (req, _, input) => req.response.json({
+                'description': input.description.value,
+                'tags': input.tags.valueOrNull,
+              }),
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      // 1) Built-in minLength uses custom errorMessage
+      final shortRes = await server.send(
+        'POST',
+        '/posts',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'description': 'hi'}),
+      );
+      expect(shortRes.statusCode, HttpStatus.badRequest);
+      expect(
+        (shortRes.json! as Map)['details'],
+        ['Description must be at least 3 chars'],
+      );
+
+      // 2) Cross-field validate() runs after field checks pass
+      final rangeRes = await server.send(
+        'POST',
+        '/posts',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({
+          'description': 'valid title',
+          'minScore': 10,
+          'maxScore': 5,
+        }),
+      );
+      expect(rangeRes.statusCode, HttpStatus.badRequest);
+      expect(
+        (rangeRes.json! as Map)['details'],
+        ['minScore must be <= maxScore'],
+      );
+
+      // 3) Per-schema maxBodyBytes yields 413 even inside global 10MB limit
+      final hugeRes = await server.send(
+        'POST',
+        '/posts',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'description': 'x' * 300}),
+      );
+      expect(hugeRes.statusCode, HttpStatus.requestEntityTooLarge);
+
+      // 4) Valid request with fields named `description` and `tags`
+      final ok = await server.send(
+        'POST',
+        '/posts',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({
+          'description': 'hello world',
+          'tags': ['tech'],
+          'minScore': 1,
+          'maxScore': 5,
+        }),
+      );
+      expect(ok.statusCode, HttpStatus.ok);
+      expect(ok.json, {
+        'description': 'hello world',
+        'tags': ['tech'],
+      });
     });
   });
 }

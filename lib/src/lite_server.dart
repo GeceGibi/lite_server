@@ -429,10 +429,13 @@ class LiteServer {
       final schemaFactory = mapper.route.schema;
       if (schemaFactory != null) {
         validatedSchema = schemaFactory();
-        await validatedSchema._validate(
+        final validation = validatedSchema._validate(
           request,
           pathParameters: resolution.pathParameters,
         );
+        if (validation is Future<void>) {
+          await validation;
+        }
       }
 
       await mapper.route.handler!(

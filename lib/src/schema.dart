@@ -14,6 +14,26 @@ enum FieldSource {
 /// while letting [LiteServer] instantiate a sample once for introspection.
 typedef HttpSchemaFactory<S extends HttpSchema> = S Function();
 
+/// Optional documentation metadata for an [HttpSchema].
+///
+/// Kept under [HttpSchema.meta] so domain field names such as `description`,
+/// `tags`, `summary`, or `hidden` never collide with schema properties.
+class HttpSchemaMeta {
+  const HttpSchemaMeta({
+    this.summary,
+    this.description,
+    this.tags = const [],
+    this.hidden = false,
+  });
+
+  final String? summary;
+  final String? description;
+  final List<String> tags;
+
+  /// Set `true` to exclude this route from generated API documentation.
+  final bool hidden;
+}
+
 /// Custom validator/normalizer for an [HttpField].
 ///
 /// Return the accepted (optionally transformed) value to pass validation, or
@@ -327,7 +347,7 @@ class HttpField<T> {
 
     if (raw == null) {
       if (required && defaultValue == null) {
-        errors.add('Missing required ${source.name} field "$label"');
+        _fail(errors, 'Missing required ${source.name} field "$label"');
       }
       return;
     }
@@ -339,6 +359,14 @@ class HttpField<T> {
 
     _value = parsed;
     _hasValue = true;
+  }
+
+  static const int _maxCollectedErrors = 32;
+
+  void _fail(List<String> errors, String fallback) {
+    if (errors.length < _maxCollectedErrors) {
+      errors.add(errorMessage ?? fallback);
+    }
   }
 
   T? _parseValue(
@@ -359,7 +387,7 @@ class HttpField<T> {
 
     final result = custom(parsed);
     if (result == null) {
-      errors.add(errorMessage ?? 'Field "$label" failed validation');
+      _fail(errors, 'Field "$label" failed validation');
       return null;
     }
 
@@ -375,23 +403,27 @@ class HttpField<T> {
     switch (jsonType) {
       case 'string':
         if (raw is! String) {
-          errors.add('Field "$label" must be a string');
+          _fail(errors, 'Field "$label" must be a string');
           return null;
         }
         if (minLength != null && raw.length < minLength!) {
-          errors.add('Field "$label" must be at least $minLength characters');
+          _fail(
+            errors,
+            'Field "$label" must be at least $minLength characters',
+          );
           return null;
         }
         if (maxLength != null && raw.length > maxLength!) {
-          errors.add('Field "$label" must be at most $maxLength characters');
+          _fail(errors, 'Field "$label" must be at most $maxLength characters');
           return null;
         }
         if (_compiledPattern != null && !_compiledPattern.hasMatch(raw)) {
-          errors.add('Field "$label" does not match required pattern');
+          _fail(errors, 'Field "$label" does not match required pattern');
           return null;
         }
         if (enumValues != null && !enumValues!.contains(raw)) {
-          errors.add(
+          _fail(
+            errors,
             'Field "$label" must be one of: ${enumValues!.join(', ')}',
           );
           return null;
@@ -408,15 +440,15 @@ class HttpField<T> {
           parsed = null;
         }
         if (parsed == null) {
-          errors.add('Field "$label" must be an integer');
+          _fail(errors, 'Field "$label" must be an integer');
           return null;
         }
         if (min != null && parsed < min!) {
-          errors.add('Field "$label" must be >= $min');
+          _fail(errors, 'Field "$label" must be >= $min');
           return null;
         }
         if (max != null && parsed > max!) {
-          errors.add('Field "$label" must be <= $max');
+          _fail(errors, 'Field "$label" must be <= $max');
           return null;
         }
         return parsed as T;
@@ -431,15 +463,15 @@ class HttpField<T> {
           parsed = null;
         }
         if (parsed == null || parsed.isNaN || parsed.isInfinite) {
-          errors.add('Field "$label" must be a finite number');
+          _fail(errors, 'Field "$label" must be a finite number');
           return null;
         }
         if (min != null && parsed < min!) {
-          errors.add('Field "$label" must be >= $min');
+          _fail(errors, 'Field "$label" must be >= $min');
           return null;
         }
         if (max != null && parsed > max!) {
-          errors.add('Field "$label" must be <= $max');
+          _fail(errors, 'Field "$label" must be <= $max');
           return null;
         }
         return parsed as T;
@@ -461,22 +493,22 @@ class HttpField<T> {
           parsed = null;
         }
         if (parsed == null) {
-          errors.add('Field "$label" must be a boolean');
+          _fail(errors, 'Field "$label" must be a boolean');
           return null;
         }
         return parsed as T;
 
       case 'array':
         if (raw is! List) {
-          errors.add('Field "$label" must be a list');
+          _fail(errors, 'Field "$label" must be a list');
           return null;
         }
         if (minItems != null && raw.length < minItems!) {
-          errors.add('Field "$label" must contain at least $minItems items');
+          _fail(errors, 'Field "$label" must contain at least $minItems items');
           return null;
         }
         if (maxItems != null && raw.length > maxItems!) {
-          errors.add('Field "$label" must contain at most $maxItems items');
+          _fail(errors, 'Field "$label" must contain at most $maxItems items');
           return null;
         }
         final itemSpec = item!;
@@ -489,7 +521,7 @@ class HttpField<T> {
 
       case 'object':
         if (raw is! Map) {
-          errors.add('Field "$label" must be a JSON object');
+          _fail(errors, 'Field "$label" must be a JSON object');
           return null;
         }
         final map = <String, Object?>{};
@@ -502,7 +534,7 @@ class HttpField<T> {
           final Object? subRaw = raw[f.name];
           if (subRaw == null) {
             if (f.required && f.defaultValue == null) {
-              errors.add('Missing required field "$label.${f.name}"');
+              f._fail(errors, 'Missing required field "$label.${f.name}"');
             } else if (f.defaultValue != null) {
               map[f.name] = f.defaultValue;
             }
@@ -521,6 +553,9 @@ class HttpField<T> {
 
         if (!allowUnknown) {
           for (final key in raw.keys) {
+            if (errors.length >= _maxCollectedErrors) {
+              break;
+            }
             if (!known.contains(key)) {
               final rawKey = key.toString();
               final safeKey =
@@ -556,9 +591,12 @@ class HttpField<T> {
     final beforeCount = errors.length;
 
     for (var i = 0; i < rawItems.length; i++) {
+      if (errors.length >= _maxCollectedErrors) {
+        break;
+      }
       final entry = rawItems[i];
       if (entry == null) {
-        errors.add('Item "$label[$i]" must not be null');
+        _fail(errors, 'Item "$label[$i]" must not be null');
         continue;
       }
 
@@ -592,13 +630,18 @@ abstract class HttpSchema {
   /// error details. When `false`, returns a bare `400` with an empty body.
   bool get useSchemaError => true;
 
-  /// Optional OpenAPI metadata.
-  String? get summary => null;
-  String? get description => null;
-  List<String> get tags => const [];
+  /// Optional per-route body byte ceiling overriding
+  /// [LiteServer.maxRequestSize] (e.g. `64 * 1024` for small JSON endpoints).
+  /// Exceeding it yields `413`.
+  int? get maxBodyBytes => null;
 
-  /// Set `true` to exclude this route from generated API documentation.
-  bool get hidden => false;
+  /// Optional OpenAPI documentation metadata kept separate from field names.
+  HttpSchemaMeta get meta => const HttpSchemaMeta();
+
+  /// Cross-field validation hook executed after all individual [fields] pass.
+  ///
+  /// Append messages to [errors] to fail the request with `400 Bad Request`.
+  FutureOr<void> validate(List<String> errors) {}
 
   /// Sends the validation failure response. Override in a custom [HttpSchema]
   /// subclass to customize status codes, structure, or localization.
@@ -616,12 +659,12 @@ abstract class HttpSchema {
     );
   }
 
-  Future<void> _validate(
+  FutureOr<void> _validate(
     HttpRequest request, {
     Map<String, String> pathParameters = const {},
-  }) async {
+  }) {
     final errors = <String>[];
-    final bodyFields = <HttpField<Object?>>[];
+    List<HttpField<Object?>>? bodyFields;
 
     for (final field in fields) {
       switch (field.source) {
@@ -643,55 +686,93 @@ abstract class HttpSchema {
           if (field.jsonType == 'array') {
             field._validateInto(values, errors, fromString: true);
           } else if (values != null && values.length > 1) {
-            errors.add('Duplicate header "${field.name}"');
+            field._fail(errors, 'Duplicate header "${field.name}"');
           } else {
             field._validateInto(values?.first, errors, fromString: true);
           }
 
         case FieldSource.body:
-          bodyFields.add(field);
+          (bodyFields ??= []).add(field);
       }
     }
 
-    if (bodyFields.isNotEmpty) {
-      final rawBytes = await request.readBodyAsBytes();
-      Map<String, Object?>? decoded;
+    if (bodyFields == null) {
+      return _finishValidation(errors);
+    }
 
-      if (rawBytes.isEmpty) {
-        decoded = const {};
-      } else {
-        try {
-          final parsed = jsonDecode(utf8.decode(rawBytes));
-          if (parsed is Map<String, Object?>) {
-            decoded = parsed;
-          } else {
-            errors.add('Request body must be a JSON object');
-          }
-        } on FormatException {
-          errors.add('Invalid JSON body');
+    return _validateBodyAndFinish(request, bodyFields, errors);
+  }
+
+  Future<void> _validateBodyAndFinish(
+    HttpRequest request,
+    List<HttpField<Object?>> bodyFields,
+    List<String> errors,
+  ) async {
+    final serverLimit = request.maxBodySize;
+    final schemaLimit = maxBodyBytes;
+    final effectiveLimit = schemaLimit != null && schemaLimit < serverLimit
+        ? schemaLimit
+        : serverLimit;
+
+    if (request.headers.contentLength > effectiveLimit) {
+      throw HttpRequestTooLargeException(effectiveLimit);
+    }
+
+    final rawBytes = await request.readBodyAsBytes(maxSize: effectiveLimit);
+    Map<String, Object?>? decoded;
+
+    if (rawBytes.isEmpty) {
+      decoded = const {};
+    } else {
+      try {
+        final parsed = jsonDecode(utf8.decode(rawBytes));
+        if (parsed is Map<String, Object?>) {
+          decoded = parsed;
+        } else {
+          errors.add('Request body must be a JSON object');
         }
+      } on FormatException {
+        errors.add('Invalid JSON body');
+      }
+    }
+
+    if (decoded != null) {
+      final known = <String>{};
+      for (final field in bodyFields) {
+        known.add(field.name);
+        field._validateInto(
+          decoded[field.name],
+          errors,
+          fromString: false,
+        );
       }
 
-      if (decoded != null) {
-        final known = <String>{};
-        for (final field in bodyFields) {
-          known.add(field.name);
-          field._validateInto(
-            decoded[field.name],
-            errors,
-            fromString: false,
-          );
-        }
-
-        if (!allowUnknownBodyFields) {
-          for (final key in decoded.keys) {
-            if (!known.contains(key)) {
-              final safeKey =
-                  key.length > 64 ? '${key.substring(0, 64)}...' : key;
-              errors.add('Unknown body field "$safeKey"');
-            }
+      if (!allowUnknownBodyFields) {
+        for (final key in decoded.keys) {
+          if (errors.length >= HttpField._maxCollectedErrors) {
+            break;
+          }
+          if (!known.contains(key)) {
+            final safeKey =
+                key.length > 64 ? '${key.substring(0, 64)}...' : key;
+            errors.add('Unknown body field "$safeKey"');
           }
         }
+      }
+    }
+
+    await _finishValidation(errors);
+  }
+
+  FutureOr<void> _finishValidation(List<String> errors) {
+    if (errors.isEmpty) {
+      final result = validate(errors);
+      if (result is Future<void>) {
+        return result.then((_) {
+          if (errors.isNotEmpty) {
+            throw HttpValidationException(errors, schema: this);
+          }
+        });
       }
     }
 
