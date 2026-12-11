@@ -202,6 +202,77 @@ void main() {
       expect(response.statusCode, HttpStatus.badRequest);
     });
 
+    test('readBodyAsForm parses urlencoded form data', () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.post(
+              path: '/form',
+              handler: (request, payload) async {
+                final form = await request.readBodyAsForm();
+                await request.response.json(form);
+              },
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final res = await server.send(
+        'POST',
+        '/form',
+        body: 'grant_type=client_credentials&scope=read+write',
+        headers: {'content-type': 'application/x-www-form-urlencoded'},
+      );
+
+      expect(res.statusCode, HttpStatus.ok);
+      expect(res.json, {
+        'grant_type': 'client_credentials',
+        'scope': 'read write',
+      });
+    });
+
+    test('response.sse streams SSE frames with proper headers', () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.get(
+              path: '/events',
+              requestTimeout: HttpRoute.noTimeout,
+              handler: (request, payload) async {
+                final sse = request.response.sse();
+                // Concurrent writes (e.g. heartbeat + event) serialize safely
+                await Future.wait([
+                  sse.sendComment('connected'),
+                  sse.sendEvent(
+                    'line1\nline2',
+                    event: 'message',
+                    id: '1',
+                  ),
+                  sse.sendJson({'ok': true}, event: 'status', id: '2'),
+                ]);
+                await sse.close();
+              },
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final res = await server.get('/events');
+
+      expect(res.statusCode, HttpStatus.ok);
+      expect(res.header('content-type'), contains('text/event-stream'));
+      expect(res.header('cache-control'), contains('no-cache'));
+      expect(res.header('x-accel-buffering'), 'no');
+      expect(res.body, contains(': connected\n\n'));
+      expect(
+        res.body,
+        contains('id: 1\nevent: message\ndata: line1\ndata: line2\n\n'),
+      );
+      expect(res.body, contains('id: 2\nevent: status\ndata: {"ok":true}\n\n'));
+    });
+
     test('clientIp respects trustedProxies and ignores untrusted headers',
         () async {
       final server = await TestServer.start(

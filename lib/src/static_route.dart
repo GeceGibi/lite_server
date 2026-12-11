@@ -202,24 +202,22 @@ class HttpStaticRoute extends HttpRoute {
     final ifNoneMatch =
         _HttpUtils.singleHeader(request.headers, HttpHeaders.ifNoneMatchHeader);
 
-    if (ifNoneMatch != null &&
-        ifNoneMatch.split(',').any((tag) {
-          final trimmed = tag.trim();
-          return trimmed == '*' || trimmed == etag;
-        })) {
-      request.response.headers.set(HttpHeaders.etagHeader, etag);
-      request.response.statusCode = HttpStatus.notModified;
-      await request.response.close();
-      return;
-    }
-
-    final ifModifiedSince = request.headers.ifModifiedSince;
-
-    if (ifModifiedSince != null && !lastModified.isAfter(ifModifiedSince)) {
-      request.response.headers.set(HttpHeaders.etagHeader, etag);
-      request.response.statusCode = HttpStatus.notModified;
-      await request.response.close();
-      return;
+    if (ifNoneMatch != null) {
+      if (ifNoneMatch.split(',').any((tag) {
+        final trimmed = tag.trim();
+        return trimmed == '*' || trimmed == etag;
+      })) {
+        await _sendNotModified(request, etag, cacheControl);
+        return;
+      }
+    } else {
+      // RFC 9110 §13.1.3: evaluate If-Modified-Since only when If-None-Match
+      // is absent.
+      final ifModifiedSince = request.headers.ifModifiedSince;
+      if (ifModifiedSince != null && !lastModified.isAfter(ifModifiedSince)) {
+        await _sendNotModified(request, etag, cacheControl);
+        return;
+      }
     }
 
     request.response.headers
@@ -246,6 +244,22 @@ class HttpStaticRoute extends HttpRoute {
     } on IOException {
       request.response.close().ignore();
     }
+  }
+
+  static Future<void> _sendNotModified(
+    HttpRequest request,
+    String etag,
+    String? cacheControl,
+  ) async {
+    request.response.headers.set(HttpHeaders.etagHeader, etag);
+    if (cacheControl != null) {
+      request.response.headers.set(
+        HttpHeaders.cacheControlHeader,
+        cacheControl,
+      );
+    }
+    request.response.statusCode = HttpStatus.notModified;
+    await request.response.close();
   }
 
   static Future<void> _listDirectory(

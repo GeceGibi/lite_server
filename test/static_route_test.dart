@@ -30,6 +30,7 @@ void main() {
     String? defaultDocument,
     bool listDirectory = false,
     Set<String> allowedExtensions = const {},
+    String? cacheControl,
     String mount = '/assets',
     List<HttpRoute> extraRoutes = const [],
   }) {
@@ -43,6 +44,7 @@ void main() {
             defaultDocument: defaultDocument,
             listDirectory: listDirectory,
             allowedExtensions: allowedExtensions,
+            cacheControl: cacheControl,
           ),
         ],
       ),
@@ -83,7 +85,7 @@ void main() {
     });
 
     test('answers 304 for an up to date conditional request', () async {
-      final server = await serve();
+      final server = await serve(cacheControl: 'public, max-age=60');
       addTearDown(server.close);
 
       final first = await server.get('/assets/hello.txt');
@@ -95,14 +97,16 @@ void main() {
       );
 
       expect(second.statusCode, HttpStatus.notModified);
+      expect(second.header('cache-control'), 'public, max-age=60');
 
       final etag = first.header('etag');
       expect(etag, isNotNull);
       final third = await server.get(
         '/assets/hello.txt',
-        headers: {'if-none-match': etag!},
+        headers: {'if-none-match': 'W/"other", $etag'},
       );
       expect(third.statusCode, HttpStatus.notModified);
+      expect(third.header('cache-control'), 'public, max-age=60');
     });
 
     test('routes static 404/403 errors through LiteServer.errorHandler',

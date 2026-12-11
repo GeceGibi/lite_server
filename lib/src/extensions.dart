@@ -4,6 +4,9 @@ part of 'lite_server.dart';
 /// enforce it without every handler having to pass it along.
 final _maxBodySizes = Expando<int>('lite_server.maxRequestSize');
 
+/// Per request correlation ID set by [RequestIdController].
+final _requestIds = Expando<String>('lite_server.requestId');
+
 extension HttpResponseHelpers on HttpResponse {
   /// Writes [body] with status [code] and closes the response.
   ///
@@ -152,6 +155,23 @@ extension HttpResponseHelpers on HttpResponse {
       close().ignore();
     }
   }
+
+  /// Configures this response for Server-Sent Events (`text/event-stream`,
+  /// `Cache-Control: no-cache`, `X-Accel-Buffering: no`, `bufferOutput: false`)
+  /// and returns an [HttpSseChannel] for sending events.
+  HttpSseChannel sse({Map<String, String> headers = const {}}) {
+    statusCode = HttpStatus.ok;
+    bufferOutput = false;
+    this.headers
+      ..contentType = ContentType('text', 'event-stream', charset: 'utf-8')
+      ..set(HttpHeaders.cacheControlHeader, 'no-cache, no-transform')
+      ..set(HttpHeaders.connectionHeader, 'keep-alive')
+      ..set('X-Accel-Buffering', 'no');
+
+    headers.forEach(this.headers.set);
+
+    return HttpSseChannel._(this);
+  }
 }
 
 extension HttpRequestHelpers on HttpRequest {
@@ -159,6 +179,9 @@ extension HttpRequestHelpers on HttpRequest {
   /// [LiteServer.maxRequestSize] when the request is served by a [LiteServer].
   int get maxBodySize =>
       _maxBodySizes[this] ?? LiteServer.defaultMaxRequestSize;
+
+  /// Request correlation ID populated by [RequestIdController], or `null`.
+  String? get requestId => _requestIds[this];
 
   /// Resolves the client IP address, trusting forwarded headers only when the
   /// direct peer address is listed in [trustedProxies] (or `{'*'}`).
@@ -188,9 +211,16 @@ extension HttpRequestHelpers on HttpRequest {
 
   /// Buffers the whole body and decodes it as text.
   ///
-  /// [maxSize] overrides [maxBodySize] for this call.
+  /// [maxSize] overrides [maxBodySize] for this call. Throws
+  /// [HttpBadRequestException] (`400`) when the bytes are not valid for
+  /// [encoding].
   Future<String> readBodyAsString([Encoding? encoding, int? maxSize]) async {
-    return (encoding ?? utf8).decode(await readBodyAsBytes(maxSize: maxSize));
+    final bytes = await readBodyAsBytes(maxSize: maxSize);
+    try {
+      return (encoding ?? utf8).decode(bytes);
+    } on FormatException {
+      throw const HttpBadRequestException('Invalid request body encoding');
+    }
   }
 
   /// Reads the body and decodes it as JSON.
@@ -208,6 +238,21 @@ extension HttpRequestHelpers on HttpRequest {
       return decoded;
     } on FormatException {
       throw const HttpBadRequestException('Invalid JSON body');
+    }
+  }
+
+  /// Reads an `application/x-www-form-urlencoded` body into key/value pairs.
+  ///
+  /// Throws [HttpBadRequestException] (`400`) on malformed encoding.
+  Future<Map<String, String>> readBodyAsForm({
+    int? maxSize,
+    Encoding encoding = utf8,
+  }) async {
+    final bytes = await readBodyAsBytes(maxSize: maxSize);
+    try {
+      return Uri.splitQueryString(encoding.decode(bytes), encoding: encoding);
+    } catch (_) {
+      throw const HttpBadRequestException('Invalid form-urlencoded body');
     }
   }
 

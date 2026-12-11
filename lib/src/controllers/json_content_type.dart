@@ -42,11 +42,18 @@ class JsonContentTypeController extends HttpController {
       return const HttpControllerBehavior.next();
     }
 
+    final ctValues = request.headers[HttpHeaders.contentTypeHeader];
     final hasNoBody = request.headers.contentLength == 0 ||
         (request.headers.contentLength == -1 &&
             !request.headers.chunkedTransferEncoding);
-    if (allowEmptyBody && hasNoBody) {
+    if (allowEmptyBody && hasNoBody && ctValues == null) {
       return const HttpControllerBehavior.next();
+    }
+
+    if (ctValues != null && ctValues.length > 1) {
+      throw const HttpError.unsupportedMediaType(
+        'Duplicate Content-Type header',
+      );
     }
 
     final contentType = request._safeContentType;

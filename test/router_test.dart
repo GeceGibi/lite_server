@@ -154,6 +154,35 @@ void main() {
       );
     });
 
+    test('rejects invalid per-route maxRequestSize and negative requestTimeout',
+        () {
+      expect(
+        () => LiteServer(
+          routes: [
+            const HttpRoute.post(
+              path: '/bad-size',
+              maxRequestSize: 0,
+              handler: _noop,
+            ),
+          ],
+        ),
+        throwsRangeError,
+      );
+
+      expect(
+        () => LiteServer(
+          routes: [
+            const HttpRoute.get(
+              path: '/bad-timeout',
+              requestTimeout: Duration(seconds: -1),
+              handler: _noop,
+            ),
+          ],
+        ),
+        throwsArgumentError,
+      );
+    });
+
     test('rejects a top level path without a leading slash', () {
       expect(
         () => LiteServer(
@@ -273,8 +302,19 @@ void main() {
       expect(response.statusCode, HttpStatus.methodNotAllowed);
       expect(
         response.header('allow'),
-        allOf(contains('GET'), contains('POST')),
+        allOf(contains('GET'), contains('HEAD'), contains('POST')),
       );
+    });
+
+    test('automatically serves HEAD requests using matching GET routes',
+        () async {
+      final literal = await server.send('HEAD', '/user/settings');
+      expect(literal.statusCode, HttpStatus.ok);
+      expect(literal.bytes, isEmpty);
+
+      final dynamicRes = await server.send('HEAD', '/user/42');
+      expect(dynamicRes.statusCode, HttpStatus.ok);
+      expect(dynamicRes.bytes, isEmpty);
     });
 
     test('answers 404 when nothing matches the path', () async {

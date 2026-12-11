@@ -457,6 +457,118 @@ void main() {
         'code': 'UNSUPPORTED_MEDIA_TYPE',
         'message': 'Content-Type must be application/json',
       });
+
+      // Empty body with explicit wrong Content-Type also rejected with 415
+      final emptyWrongType = await server.send(
+        'POST',
+        '/items',
+        headers: {'content-type': 'text/plain'},
+      );
+      expect(emptyWrongType.statusCode, HttpStatus.unsupportedMediaType);
+    });
+  });
+
+  group('RequestIdController', () {
+    test('generates or validates X-Request-Id and shares with logger/handler',
+        () async {
+      final logs = <String>[];
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.get(
+              path: '/id',
+              handler: (req, _) => req.response.json({'id': req.requestId}),
+            ),
+          ],
+        ),
+        controllers: [
+          LoggerController(
+            printLogs: false,
+            onLog: (line, {required isError}) => logs.add(line),
+          ),
+          RequestIdController(),
+        ],
+      );
+      addTearDown(server.close);
+
+      // Generated ID when absent
+      final gen = await server.get('/id');
+      final genId = gen.header('x-request-id');
+      expect(genId, isNotNull);
+      expect(genId!.length, 32);
+      expect(gen.json, {'id': genId});
+
+      // Reuses valid incoming ID
+      final reused = await server.get(
+        '/id',
+        headers: {'x-request-id': 'req-abc_123.45'},
+      );
+      expect(reused.header('x-request-id'), 'req-abc_123.45');
+      expect(reused.json, {'id': 'req-abc_123.45'});
+
+      // Replaces invalid incoming ID (spaces/unsafe chars)
+      final invalid = await server.get(
+        '/id',
+        headers: {'x-request-id': 'bad id with spaces!'},
+      );
+      expect(invalid.header('x-request-id'), isNot('bad id with spaces!'));
+
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(logs, anyElement(contains('req-abc_123.45')));
+    });
+  });
+
+  group('RateLimitController', () {
+    test('enforces window quota with 429, Retry-After, and X-RateLimit headers',
+        () async {
+      final server = await TestServer.start(
+        LiteServer(
+          errorHandler: (req, err) => req.response.json(
+            {'code': err.code},
+            code: err.statusCode,
+          ),
+          routes: [
+            HttpRoute.get(
+              path: '/api',
+              handler: (req, _) => req.response.ok(body: 'ok'),
+            ),
+            HttpRoute.get(
+              path: '/health',
+              handler: (req, _) => req.response.ok(body: 'ok'),
+            ),
+          ],
+        ),
+        controllers: [
+          RateLimitController(
+            maxRequests: 2,
+            window: const Duration(milliseconds: 250),
+            maxEntries: 2,
+            excludePaths: const {'/health'},
+          ),
+        ],
+      );
+      addTearDown(server.close);
+
+      final r1 = await server.get('/api');
+      expect(r1.statusCode, HttpStatus.ok);
+      expect(r1.header('x-ratelimit-limit'), '2');
+      expect(r1.header('x-ratelimit-remaining'), '1');
+
+      final r2 = await server.get('/api');
+      expect(r2.statusCode, HttpStatus.ok);
+      expect(r2.header('x-ratelimit-remaining'), '0');
+
+      final r3 = await server.get('/api');
+      expect(r3.statusCode, HttpStatus.tooManyRequests);
+      expect(r3.header('retry-after'), isNotNull);
+      expect(r3.json, {'code': 'TOO_MANY_REQUESTS'});
+
+      // Excluded path bypasses limiter
+      expect((await server.get('/health')).statusCode, HttpStatus.ok);
+
+      // Resets after window elapses
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect((await server.get('/api')).statusCode, HttpStatus.ok);
     });
   });
 

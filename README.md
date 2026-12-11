@@ -6,7 +6,7 @@ Lightweight, hardened `HttpServer` wrapper for Dart with method-aware routing, n
 
 ```yaml
 dependencies:
-  lite_server: ^0.7.0
+  lite_server: ^0.7.1
 ```
 
 ## Request Pipeline
@@ -158,6 +158,7 @@ Future<void> _serve(LiteServer app) async {
 - Typed schema shorthands: `HttpRoute.typed`, `.typedGet`, `.typedPost`, `.typedPut`, `.typedPatch`, `.typedDelete`.
 - Per-route overrides: `maxRequestSize` and `requestTimeout` (use `HttpRoute.noTimeout` for SSE / long streams).
 - Top-level paths start with `/`; nested child paths do not (`path: ''` acts as an index route inside `HttpRoute.group`). Trailing slashes are normalized.
+- `HEAD` requests automatically fall back to matching `GET` routes when no explicit `HEAD` route is registered.
 - Placeholders (`<id>`) match one segment, percent-decode into `payload.parameter('id')`, and are inherited by nested routes (`/user/<id>/detail`).
 - `controllers` are inherited by all nested routes; `schema` applies only to the route it is attached to.
 
@@ -227,6 +228,8 @@ Supports `ETag` / `If-None-Match` and `Last-Modified` / `If-Modified-Since` (`30
 | `CorsOriginController` | Strict CORS + preflight (`allowCredentials` defaults to `false`; rejects `*` + credentials and `Origin: null`; emits `Vary: Origin` on allowlisted configs) | `allowedOrigins`, `originValidator`, `allowedMethods`, `allowedHeaders`, `allowCredentials`, `maxAge`, `exposeHeaders` |
 | `CsrfController` | Stateless CSRF guard for unsafe methods (`Sec-Fetch-Site` + `Origin`/`Referer` vs `Host`, rejects duplicate security headers) | `trustedOrigins`, `originValidator`, `safeMethods`, `allowMissingOrigin`, `onRejected` |
 | `JsonContentTypeController` | Enforces `application/json` (or `+json`) on mutating requests (`415` via `errorHandler`) | `methods`, `allowMultipart`, `allowEmptyBody`, `excludePaths` |
+| `RequestIdController` | Attaches sanitized `X-Request-Id` (`request.requestId`), echoes on response, and correlates logs | `headerName`, `trustIncoming`, `generator` |
+| `RateLimitController` | Bounded per-isolate fixed-window limiter (`429` + `Retry-After` + `X-RateLimit-*`) | `maxRequests`, `window`, `maxEntries`, `trustedProxies`, `keyExtractor`, `excludePaths` |
 | `LoggerController` | Sanitized logs (CRLF + ANSI strip), omits query strings by default, ISO daily files (`YYYY-MM-DD.log`) with size rotation | `level`, `path`, `printLogs`, `onLog`, `trustedProxies`, `includeQuery`, `skipPaths`, `maxFileSize` |
 
 ### Auto OpenAPI / Scalar Docs (Opt-in)
@@ -264,6 +267,6 @@ class AuthController extends HttpController {
 
 ### Request & Response Helpers
 
-- **Request:** `readBodyAsBytes({maxSize})`, `readBodyAsString([encoding, maxSize])`, `readBodyAsJson<T>({maxSize})` (`400` on invalid JSON), `isMultipart`, `multipartData({maxSize, maxParts, maxHeaderBytes})`, `clientIp({trustedProxies})`.
+- **Request:** `readBodyAsBytes({maxSize})`, `readBodyAsString([encoding, maxSize])`, `readBodyAsJson<T>({maxSize})` (`400` on invalid JSON), `readBodyAsForm({maxSize})`, `isMultipart`, `multipartData({maxSize, maxParts, maxHeaderBytes})`, `clientIp({trustedProxies})`, `requestId`.
 - **Multipart (`HttpMultiPartData`):** `name`, `filename`, `safeFilename`, `contentType`, `isFile`, `bytes`, `text([encoding])`.
-- **Response:** `ok()`, `created()`, `noContent()`, `json()`, `text()`, `html()`, `file()`, `status()`, `badRequest()`, `unauthorized()`, `forbidden()`, `notFound()`, `methodNotAllowed()`, `internalServerError()`.
+- **Response:** `ok()`, `created()`, `noContent()`, `json()`, `text()`, `html()`, `file()`, `sse()` (`HttpSseChannel`), `status()`, `badRequest()`, `unauthorized()`, `forbidden()`, `notFound()`, `methodNotAllowed()`, `internalServerError()`.

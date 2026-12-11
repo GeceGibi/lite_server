@@ -5,6 +5,28 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-11
+
+### Added
+
+- Automatic `HEAD` fallback to matching `GET` routes (and `HEAD` advertised in
+  `405 Allow` headers when `GET` is registered).
+- `RequestIdController` and `request.requestId` correlation (automatically
+  included in `LoggerController` request/error logs).
+- Bounded in-memory `RateLimitController` (`429`, `Retry-After`,
+  `X-RateLimit-*`, `maxEntries`, `keyExtractor`, `excludePaths`).
+- `HttpResponse.sse()` (`HttpSseChannel`) for Server-Sent Events with
+  `no-cache`, `X-Accel-Buffering: no`, `sendEvent`, `sendJson`, `sendComment`,
+  and disconnect detection.
+- `HttpRequest.readBodyAsForm()` for `application/x-www-form-urlencoded` bodies.
+
+### Fixed
+
+- `JsonContentTypeController` now rejects an explicit wrong `Content-Type`
+  (e.g. `text/plain`) with `415` even when the body is empty; empty bodies pass
+  only when `Content-Type` is omitted.
+- `HttpStaticRoute` now includes `Cache-Control` on `304 Not Modified` responses.
+
 ## [0.7.0] - 2026-12-11
 
 ### Added

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:mime/mime.dart';
@@ -13,6 +14,9 @@ part 'controllers/cors.dart';
 part 'controllers/csrf.dart';
 part 'controllers/security_headers.dart';
 part 'controllers/json_content_type.dart';
+part 'controllers/request_id.dart';
+part 'controllers/rate_limit.dart';
+part 'sse.dart';
 part 'utils.dart';
 part 'extensions.dart';
 part 'models.dart';
@@ -278,18 +282,28 @@ class LiteServer {
   _RouteResolution _resolve(String requestPath, String method) {
     final path = _HttpUtils.normalizeRequestPath(requestPath);
     final upperMethod = method.toUpperCase();
+    final isHead = upperMethod == 'HEAD';
     Set<String>? allowedMethods;
 
     final literalMatches = _literalRoutes[path];
     if (literalMatches != null) {
+      _HttpRouteMapper? headFallback;
       for (final mapper in literalMatches) {
         if (mapper.methods.contains(upperMethod)) {
           return _RouteResolution(mapper: mapper);
         }
+        if (isHead && mapper.methods.contains('GET')) {
+          headFallback ??= mapper;
+        }
         (allowedMethods ??= <String>{}).addAll(mapper.methods);
+      }
+      if (headFallback != null) {
+        return _RouteResolution(mapper: headFallback);
       }
     }
 
+    _HttpRouteMapper? dynamicHeadFallback;
+    Map<String, String>? dynamicHeadParams;
     for (final mapper in _dynamicRoutes) {
       final params = _HttpUtils.matchParams(
         mapper.pattern!,
@@ -302,9 +316,22 @@ class LiteServer {
       if (mapper.methods.contains(upperMethod)) {
         return _RouteResolution(mapper: mapper, pathParameters: params);
       }
+      if (isHead &&
+          dynamicHeadFallback == null &&
+          mapper.methods.contains('GET')) {
+        dynamicHeadFallback = mapper;
+        dynamicHeadParams = params;
+      }
       (allowedMethods ??= <String>{}).addAll(mapper.methods);
     }
+    if (dynamicHeadFallback != null) {
+      return _RouteResolution(
+        mapper: dynamicHeadFallback,
+        pathParameters: dynamicHeadParams!,
+      );
+    }
 
+    _HttpRouteMapper? staticHeadFallback;
     for (final mapper in _staticFileRoutes) {
       if (!_isUnderMount(path, mapper.path)) {
         continue;
@@ -312,7 +339,17 @@ class LiteServer {
       if (mapper.methods.contains(upperMethod)) {
         return _RouteResolution(mapper: mapper);
       }
+      if (isHead && mapper.methods.contains('GET')) {
+        staticHeadFallback ??= mapper;
+      }
       (allowedMethods ??= <String>{}).addAll(mapper.methods);
+    }
+    if (staticHeadFallback != null) {
+      return _RouteResolution(mapper: staticHeadFallback);
+    }
+
+    if (allowedMethods != null && allowedMethods.contains('GET')) {
+      allowedMethods.add('HEAD');
     }
 
     return _RouteResolution(allowedMethods: allowedMethods ?? const {});

@@ -265,9 +265,11 @@ class LoggerController extends HttpController {
           return;
         }
 
+        final reqId = request.requestId;
         final line = _HttpUtils.sanitizeLogLine(
           [
             time,
+            if (reqId != null) reqId,
             clock.elapsed.toString(),
             ip,
             method,
@@ -299,8 +301,10 @@ class LoggerController extends HttpController {
 
     final target = includeQuery ? request.uri.toString() : request.uri.path;
     final ip = _HttpUtils.clientIp(request, trustedProxies: trustedProxies);
+    final reqId = request.requestId;
     final line = _HttpUtils.sanitizeLogLine(
-      [time, ip, target, error, stackTrace].join(' | '),
+      [time, if (reqId != null) reqId, ip, target, error, stackTrace]
+          .join(' | '),
     );
 
     _emit(line, isError: true);
