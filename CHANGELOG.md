@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-11
+
+### Added
+
+- `FieldSource.path` for `HttpField` / `HttpSchema` to validate and type-parse
+  route path parameters (including inherited parent `<param>` segments on nested
+  routes) before the handler runs.
+- `OpenApiGenerator` now reflects `FieldSource.path` types, constraints, and
+  descriptions directly on OpenAPI path parameters.
+
 ## [0.5.0] - 2026-12-11
 
 ### Breaking Changes

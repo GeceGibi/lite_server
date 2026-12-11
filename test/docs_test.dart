@@ -7,6 +7,11 @@ import 'package:test/test.dart';
 import 'helpers.dart';
 
 class _UserSchema extends HttpSchema {
+  final HttpField<int> id = HttpField.integer(
+    'id',
+    source: FieldSource.path,
+    min: 1,
+  );
   final HttpField<bool> verbose = HttpField.boolean(
     'verbose',
     source: FieldSource.query,
@@ -22,7 +27,7 @@ class _UserSchema extends HttpSchema {
   List<String> get tags => const ['users'];
 
   @override
-  List<HttpField<Object?>> get fields => [verbose, email, age];
+  List<HttpField<Object?>> get fields => [id, verbose, email, age];
 }
 
 class _HiddenSchema extends HttpSchema {
@@ -81,7 +86,9 @@ void main() {
 
       final params =
           (postUser['parameters']! as List).cast<Map<Object?, Object?>>();
-      expect(params, anyElement(containsPair('name', 'id')));
+      final idParam = params.singleWhere((p) => p['name'] == 'id');
+      expect(idParam['in'], 'path');
+      expect(idParam['schema'], {'type': 'integer', 'minimum': 1});
       expect(params, anyElement(containsPair('name', 'verbose')));
 
       final bodySchema = (((postUser['requestBody']! as Map)['content']!

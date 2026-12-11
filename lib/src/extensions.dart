@@ -347,55 +347,55 @@ extension HttpRequestHelpers on HttpRequest {
         partsSub?.resume();
       }
       ..onListen = () {
-      runZonedGuarded(
-        () {
-          partsSub =
-              MimeMultipartTransformer(boundary).bind(input.stream).listen(
-            output.add,
-            onError: (Object error, StackTrace stackTrace) {
-              if (error is MimeMultipartException) {
-                fail(HttpMultipartException(error.message), stackTrace);
-              } else {
-                fail(error, stackTrace);
-              }
-            },
-            onDone: () {
-              if (!closed) {
-                closed = true;
-                output.close().ignore();
-              }
-            },
-          );
-        },
-        (error, stackTrace) {
-          if (error is MimeMultipartException) {
-            fail(HttpMultipartException(error.message), stackTrace);
-          } else {
-            fail(error, stackTrace);
-          }
-        },
-      );
+        runZonedGuarded(
+          () {
+            partsSub =
+                MimeMultipartTransformer(boundary).bind(input.stream).listen(
+              output.add,
+              onError: (Object error, StackTrace stackTrace) {
+                if (error is MimeMultipartException) {
+                  fail(HttpMultipartException(error.message), stackTrace);
+                } else {
+                  fail(error, stackTrace);
+                }
+              },
+              onDone: () {
+                if (!closed) {
+                  closed = true;
+                  output.close().ignore();
+                }
+              },
+            );
+          },
+          (error, stackTrace) {
+            if (error is MimeMultipartException) {
+              fail(HttpMultipartException(error.message), stackTrace);
+            } else {
+              fail(error, stackTrace);
+            }
+          },
+        );
 
-      sourceSub = source.listen(
-        (chunk) {
-          if (closed) {
-            return;
-          }
-          total += chunk.length;
-          if (total > limit) {
-            fail(HttpRequestTooLargeException(limit));
-            return;
-          }
-          input.add(chunk);
-        },
-        onError: fail,
-        onDone: () {
-          if (!closed && !input.isClosed) {
-            input.close().ignore();
-          }
-        },
-      );
-    };
+        sourceSub = source.listen(
+          (chunk) {
+            if (closed) {
+              return;
+            }
+            total += chunk.length;
+            if (total > limit) {
+              fail(HttpRequestTooLargeException(limit));
+              return;
+            }
+            input.add(chunk);
+          },
+          onError: fail,
+          onDone: () {
+            if (!closed && !input.isClosed) {
+              input.close().ignore();
+            }
+          },
+        );
+      };
 
     output.onCancel = () async {
       closed = true;

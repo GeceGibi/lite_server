@@ -99,7 +99,8 @@ Future<void> startServer(LiteServer liteServer) async {
     InternetAddress.anyIPv4,
     9080,
     shared: true,
-  )..autoCompress = true;
+  )
+    ..autoCompress = true;
 
   liteServer.listen(
     server,

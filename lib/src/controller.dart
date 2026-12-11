@@ -363,10 +363,7 @@ class CorsOriginController extends HttpController {
     this.exposeHeaders = '',
   })  : _normalizedOrigins = {
           for (final o in allowedOrigins)
-            if (o == '*')
-              '*'
-            else
-              _HttpUtils.originOf(o) ?? o.toLowerCase(),
+            if (o == '*') '*' else _HttpUtils.originOf(o) ?? o.toLowerCase(),
         },
         _normalizedMethods = {
           for (final m in allowedMethods) m.toUpperCase(),

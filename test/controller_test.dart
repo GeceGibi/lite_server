@@ -417,7 +417,8 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
 
       expect(
-        RegExp(r'^\d{4}-\d{2}-\d{2}\.log$').hasMatch(controller.logger.fileName),
+        RegExp(r'^\d{4}-\d{2}-\d{2}\.log$')
+            .hasMatch(controller.logger.fileName),
         isTrue,
       );
 

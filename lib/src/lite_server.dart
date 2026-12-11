@@ -303,9 +303,8 @@ class LiteServer {
     for (final controller in controllers) {
       errorListeners.add(controller.onError);
       final result = controller.onRequest(request);
-      final behavior = result is Future<HttpControllerBehavior>
-          ? await result
-          : result;
+      final behavior =
+          result is Future<HttpControllerBehavior> ? await result : result;
 
       if (!behavior.next) {
         return false;
@@ -430,7 +429,10 @@ class LiteServer {
       final schemaFactory = mapper.route.schema;
       if (schemaFactory != null) {
         validatedSchema = schemaFactory();
-        await validatedSchema._validate(request);
+        await validatedSchema._validate(
+          request,
+          pathParameters: resolution.pathParameters,
+        );
       }
 
       await mapper.route.handler!(

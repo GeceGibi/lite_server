@@ -6,7 +6,7 @@ Lightweight, hardened `HttpServer` wrapper for Dart with method-aware routing, n
 
 ```yaml
 dependencies:
-  lite_server: ^0.5.0
+  lite_server: ^0.5.1
 ```
 
 ## Request Pipeline
@@ -195,7 +195,7 @@ HttpRoute.typed<CreateUserSchema>(
 ```
 
 - Supported fields: `HttpField.string`, `.integer`, `.number`, `.boolean`, `.list<E>`, `.object` (all support `validator: (v) => ...` — returning non-null sets the value, returning `null` rejects with `400`).
-- Sources: `FieldSource.body` (default), `FieldSource.query`, `FieldSource.header`.
+- Sources: `FieldSource.body` (default), `FieldSource.query`, `FieldSource.header`, `FieldSource.path` (validates & types `<param>` segments, including inherited parent path params).
 - Schema hooks: `allowUnknownBodyFields` (default `false`), `useSchemaError` (default `true`; set `false` for bare empty `400`), and `onValidationError(request, errors)` for custom error responses.
 
 ### Auto OpenAPI / Scalar Docs (Opt-in)

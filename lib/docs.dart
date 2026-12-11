@@ -74,13 +74,22 @@ abstract final class OpenApiGenerator {
     HttpRouteInfo info,
     HttpSchema? schema,
   ) {
+    final pathFields = <String, HttpField<Object?>>{
+      if (schema != null)
+        for (final field in schema.fields)
+          if (field.source == FieldSource.path) field.name: field,
+    };
+
     final parameters = <Map<String, Object?>>[
       for (final param in info.pathParameters)
         {
           'name': param,
           'in': 'path',
           'required': true,
-          'schema': {'type': 'string'},
+          'schema':
+              pathFields[param]?.toJsonSchema() ?? const {'type': 'string'},
+          if (pathFields[param]?.description != null)
+            'description': pathFields[param]!.description,
         },
     ];
 
@@ -90,6 +99,9 @@ abstract final class OpenApiGenerator {
     if (schema != null) {
       for (final field in schema.fields) {
         switch (field.source) {
+          case FieldSource.path:
+            break;
+
           case FieldSource.query:
             parameters.add({
               'name': field.name,

@@ -4,7 +4,8 @@ part of 'lite_server.dart';
 enum FieldSource {
   body,
   query,
-  header;
+  header,
+  path;
 }
 
 /// Factory creating a fresh [HttpSchema] instance per request.
@@ -615,12 +616,22 @@ abstract class HttpSchema {
     );
   }
 
-  Future<void> _validate(HttpRequest request) async {
+  Future<void> _validate(
+    HttpRequest request, {
+    Map<String, String> pathParameters = const {},
+  }) async {
     final errors = <String>[];
     final bodyFields = <HttpField<Object?>>[];
 
     for (final field in fields) {
       switch (field.source) {
+        case FieldSource.path:
+          field._validateInto(
+            pathParameters[field.name],
+            errors,
+            fromString: true,
+          );
+
         case FieldSource.query:
           final raw = field.jsonType == 'array'
               ? request.uri.queryParametersAll[field.name]

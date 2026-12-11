@@ -105,6 +105,22 @@ class _CustomErrorResponseSchema extends HttpSchema {
   }
 }
 
+class _UserDetailPathSchema extends HttpSchema {
+  final HttpField<int> id = HttpField.integer(
+    'id',
+    source: FieldSource.path,
+    min: 1,
+  );
+  final HttpField<bool> active = HttpField.boolean(
+    'active',
+    source: FieldSource.path,
+    required: false,
+  );
+
+  @override
+  List<HttpField<Object?>> get fields => [id, active];
+}
+
 void main() {
   group('HttpSchema validation', () {
     test('routes without schema accept arbitrary payloads unchanged', () async {
@@ -417,6 +433,56 @@ void main() {
 
       expect(res.statusCode, HttpStatus.unprocessableEntity);
       expect(res.json, {'ok': false, 'count': 1});
+    });
+
+    test('validates and types FieldSource.path parameters on nested routes',
+        () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.post(
+              path: '/user/<id>',
+              schema: _CreateUserSchema.new,
+              handler: (req, _) => req.response.ok(),
+              routes: [
+                HttpRoute.typed<_UserDetailPathSchema>(
+                  path: 'detail',
+                  methods: const {'GET'},
+                  schema: _UserDetailPathSchema.new,
+                  handler: (req, _, input) => req.response.json({
+                    'id': input.id.value,
+                    'doubled': input.id.value * 2,
+                  }),
+                ),
+                HttpRoute.typed<_UserDetailPathSchema>(
+                  path: 'status/<active>',
+                  methods: const {'GET'},
+                  schema: _UserDetailPathSchema.new,
+                  handler: (req, _, input) => req.response.json({
+                    'id': input.id.value,
+                    'active': input.active.value,
+                  }),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final ok = await server.get('/user/42/detail');
+      expect(ok.statusCode, HttpStatus.ok);
+      expect(ok.json, {'id': 42, 'doubled': 84});
+
+      final boolRes = await server.get('/user/7/status/true');
+      expect(boolRes.statusCode, HttpStatus.ok);
+      expect(boolRes.json, {'id': 7, 'active': true});
+
+      final invalidInt = await server.get('/user/abc/detail');
+      expect(invalidInt.statusCode, HttpStatus.badRequest);
+
+      final invalidMin = await server.get('/user/0/detail');
+      expect(invalidMin.statusCode, HttpStatus.badRequest);
     });
   });
 }
