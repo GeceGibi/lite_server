@@ -61,6 +61,7 @@ void main() {
       expect(response.header('content-type'), contains('text/plain'));
       expect(response.header('content-length'), '5');
       expect(response.header('last-modified'), isNotNull);
+      expect(response.header('x-content-type-options'), 'nosniff');
     });
 
     test('serves a file from a subdirectory', () async {
@@ -184,6 +185,41 @@ void main() {
       expect(response.body, isNot(contains('do-not-serve')));
     });
 
+    test('refuses a symlinked directory pointing outside when listing',
+        () async {
+      final outside = Directory('${sandbox.path}/outside')..createSync();
+      File('${outside.path}/private.txt').writeAsStringSync('top-secret');
+      Link('${public.path}/escape_dir').createSync(outside.path);
+
+      final server = await serve(listDirectory: true);
+      addTearDown(server.close);
+
+      final response = await server.get('/assets/escape_dir');
+
+      expect(response.statusCode, HttpStatus.notFound);
+      expect(response.body, isNot(contains('private.txt')));
+
+      final listing = await server.get('/assets');
+      expect(listing.body, isNot(contains('escape_dir')));
+    });
+
+    test('blocks dotfiles by default even when allowedExtensions is empty',
+        () async {
+      Directory('${public.path}/.git').createSync();
+      File('${public.path}/.git/config.txt').writeAsStringSync('repo-secret');
+
+      final server = await serve();
+      addTearDown(server.close);
+
+      final envRes = await server.get('/assets/.env');
+      final gitRes = await server.get('/assets/.git/config.txt');
+
+      expect(envRes.statusCode, HttpStatus.forbidden);
+      expect(envRes.body, isNot(contains('SECRET=1')));
+      expect(gitRes.statusCode, HttpStatus.forbidden);
+      expect(gitRes.body, isNot(contains('repo-secret')));
+    });
+
     test('a normalized traversal resolves to a route, never to the disk',
         () async {
       /// `Uri` applies RFC 3986 normalization before a request reaches a
@@ -277,6 +313,8 @@ void main() {
       final response = await server.get('/assets');
 
       expect(response.statusCode, HttpStatus.ok);
+      expect(response.header('content-security-policy'), isNotNull);
+      expect(response.header('x-content-type-options'), 'nosniff');
       expect(response.body, contains('hello.txt'));
       expect(response.body, contains('nested'));
       expect(response.body, isNot(contains('.env')));

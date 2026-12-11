@@ -5,6 +5,78 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-11
+
+### Breaking Changes
+
+- `CorsOriginController.allowCredentials` now defaults to `false` (was `true`)
+  and throws `ArgumentError` when combined with `'*'` in `allowedOrigins` to
+  prevent arbitrary origin reflection with credentials.
+- `LiteServerLogger` filenames now use chronological ISO dates (`YYYY-MM-DD.log`).
+- `HttpStaticRoute` blocks dotfiles (e.g. `.env`, `.git/...`) by default; pass
+  `serveDotfiles: true` to opt in.
+- Malformed JSON (`readBodyAsJson`) and invalid multipart payloads
+  (`HttpMultipartException`) now throw `HttpBadRequestException` (`400`) instead
+  of `500`.
+
+### Security
+
+- Added `CsrfController` for stateless Fetch Metadata (`Sec-Fetch-Site`) and
+  `Origin`/`Referer` CSRF protection on state-changing requests (including
+  TLS-terminated proxy `Host` matching and duplicate header rejection).
+- Added `SecurityHeadersController` for modern defensive headers (`nosniff`,
+  `X-Frame-Options`, `Referrer-Policy`, `COOP`, optional `CSP`/`HSTS`).
+- Fixed symlink directory escape when `HttpStaticRoute.listDirectory` is `true`,
+  hid escaping symlinks from listings, and added CSP + `nosniff` headers.
+- Hardened `CorsOriginController`: rejects `Origin: null` under `*`, emits
+  `Vary: Origin` on every response when allowlisted, allows `HEAD` by default,
+  rejects disallowed preflights with `403`, and lets non-CORS `OPTIONS` reach
+  route handlers.
+- Hardened `multipartData()` with raw stream byte limits, backpressure,
+  `maxParts`, `maxHeaderBytes`, `HttpMultiPartData.safeFilename`, and guarded
+  `package:mime` error trapping so malformed uploads return `400` instead of
+  crashing the isolate.
+- Replaced all `HttpHeaders.value(...)` lookups so duplicate headers (e.g.
+  multi-proxy `X-Forwarded-For`, duplicate `Origin`/`User-Agent`) never trigger
+  `500` errors.
+- Sanitized log output (CRLF + ANSI escape stripping) on both stdout and file
+  sinks; omitted query strings from logs by default (`includeQuery: false`).
+- Hardened route regex compilation against overlapping-delimiter ReDoS, added
+  `maxUriLength` (`414`), `maxConcurrentRequests` (`503`), and `Connection:
+  close` on early `408`/`413`/`414`/`503` rejections.
+
+### Fixed
+
+- Timeout callback now closes the response even when headers are already sent.
+- `HttpErrorCallback` returns `FutureOr<void>` and is awaited; `timedOut`, `413`,
+  and `400` responses are handled before custom `onError`.
+- Duplicate dynamic routes with different parameter names (e.g. `/user/<id>` and
+  `/user/<name>`) and invalid server limits (`<= 0`) are rejected at startup.
+- Client disconnects during file streaming (`IOException`) close quietly without
+  polluting error logs.
+- Removed per-write `flushSync()` and double-sanitization from
+  `LiteServerLogger` (added `maxFileSize` rotation and leak-safe `close()`),
+  pre-compiled `HttpStaticRoute` config, cached `HttpField` patterns, and made
+  controller hot paths zero-allocation synchronous.
+
+### Added
+
+- Typed per-route request validation via `HttpSchema` and `HttpField` (`.string`,
+  `.integer`, `.number`, `.boolean`, `.list`, `.object`) with `FieldSource`
+  (`body`, `query`, `header`), custom `validator`, unknown-field rejection,
+  `useSchemaError`, `onValidationError`, `HttpRoute.typed<S>`, and
+  `HttpRoutePayload.schema<S>()`.
+- Opt-in `package:lite_server/docs.dart` export with `OpenApiGenerator` and
+  `DocsController` (auto-generated OpenAPI 3.1 JSON + Scalar UI with scoped CSP
+  from `LiteServer.routesInfo`).
+- `HttpRoute.group` for grouping nested routes without a dummy HTTP method.
+- `HttpRequest.clientIp({trustedProxies})` and `LiteServer.registeredPaths` /
+  `routesInfo` / `activeRequests`.
+- `HttpResponse.created()` and `HttpResponse.noContent()`.
+- `LoggerController.onLog`, `trustedProxies`, `includeQuery`, and `skipPaths`.
+- `HttpStaticRoute.cacheControl` and `serveDotfiles`.
+- Nullable `LiteServer.requestTimeout` (`null` disables timeout for streaming).
+
 ## [0.4.2] - 2026-10-15
 
 ### Added

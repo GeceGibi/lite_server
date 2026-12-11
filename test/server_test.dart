@@ -226,7 +226,8 @@ void main() {
       expect((await server.get('/ping')).body, 'pong');
     });
 
-    test('onError replaces the default 500 response', () async {
+    test('onError replaces the default 500 response and awaits async handlers',
+        () async {
       final server = await TestServer.start(
         LiteServer(
           routes: [
@@ -235,10 +236,11 @@ void main() {
               handler: (request, payload) => throw StateError('x'),
             ),
           ],
-          onError: (request, error, stackTrace) {
-            request.response
-                .status(HttpStatus.badGateway, body: 'handled')
-                .ignore();
+          onError: (request, error, stackTrace) async {
+            await request.response.status(
+              HttpStatus.badGateway,
+              body: 'handled',
+            );
           },
         ),
       );
@@ -248,6 +250,88 @@ void main() {
 
       expect(response.statusCode, HttpStatus.badGateway);
       expect(response.body, 'handled');
+    });
+
+    test('413 takes precedence over custom onError', () async {
+      var errorCalled = false;
+
+      final server = await TestServer.start(
+        LiteServer(
+          maxRequestSize: 8,
+          routes: [
+            HttpRoute.post(
+              path: '/echo',
+              handler: (request, payload) async {
+                await request.readBodyAsBytes();
+                await request.response.ok();
+              },
+            ),
+          ],
+          onError: (request, error, stackTrace) async {
+            errorCalled = true;
+            await request.response.internalServerError();
+          },
+        ),
+      );
+      addTearDown(server.close);
+
+      final response = await server.send(
+        'POST',
+        '/echo',
+        body: '0123456789abcdef',
+        chunked: true,
+      );
+
+      expect(response.statusCode, HttpStatus.requestEntityTooLarge);
+      expect(errorCalled, isFalse);
+    });
+
+    test('rejects URIs exceeding maxUriLength with 414', () async {
+      final server = await TestServer.start(
+        LiteServer(
+          maxUriLength: 32,
+          routes: [
+            HttpRoute.get(
+              path: '/ok',
+              handler: (request, payload) => request.response.ok(),
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final response = await server.get('/${'a' * 64}');
+
+      expect(response.statusCode, HttpStatus.requestUriTooLong);
+    });
+
+    test('sheds load with 503 when maxConcurrentRequests is reached', () async {
+      final gate = Completer<void>();
+
+      final server = await TestServer.start(
+        LiteServer(
+          maxConcurrentRequests: 1,
+          routes: [
+            HttpRoute.get(
+              path: '/hold',
+              handler: (request, payload) async {
+                await gate.future;
+                await request.response.ok(body: 'done');
+              },
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final first = server.get('/hold');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      final second = await server.get('/hold');
+      expect(second.statusCode, HttpStatus.serviceUnavailable);
+
+      gate.complete();
+      expect((await first).body, 'done');
     });
 
     test('onError passed to listen is used as a fallback', () async {
@@ -336,6 +420,16 @@ void main() {
 
       expect((await server.get('/quick')).body, 'fast');
     });
+  });
+
+  test('rejects invalid server limits at construction', () {
+    expect(() => LiteServer(maxRequestSize: 0), throwsRangeError);
+    expect(() => LiteServer(maxUriLength: -1), throwsRangeError);
+    expect(() => LiteServer(maxConcurrentRequests: 0), throwsRangeError);
+    expect(
+      () => LiteServer(requestTimeout: const Duration(seconds: -1)),
+      throwsArgumentError,
+    );
   });
 
   test('listen returns a subscription that can be cancelled', () async {

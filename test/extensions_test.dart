@@ -176,6 +176,66 @@ void main() {
       expect(response.json, {'echo': 42});
     });
 
+    test('readBodyAsJson returns 400 on malformed JSON', () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.post(
+              path: '/in',
+              handler: (request, payload) async {
+                await request.readBodyAsJson<Map<String, Object?>>();
+                await request.response.ok();
+              },
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final response = await server.send(
+        'POST',
+        '/in',
+        body: '{bad json',
+        headers: {'content-type': 'application/json'},
+      );
+
+      expect(response.statusCode, HttpStatus.badRequest);
+    });
+
+    test('clientIp respects trustedProxies and ignores untrusted headers',
+        () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.get(
+              path: '/untrusted',
+              handler: (request, payload) =>
+                  request.response.text(request.clientIp()),
+            ),
+            HttpRoute.get(
+              path: '/trusted',
+              handler: (request, payload) => request.response.text(
+                request.clientIp(trustedProxies: const {'127.0.0.1'}),
+              ),
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final untrusted = await server.get(
+        '/untrusted',
+        headers: {'cf-connecting-ip': '203.0.113.5'},
+      );
+      final trusted = await server.get(
+        '/trusted',
+        headers: {'cf-connecting-ip': '203.0.113.5'},
+      );
+
+      expect(untrusted.body, '127.0.0.1');
+      expect(trusted.body, '203.0.113.5');
+    });
+
     test('isMultipart only accepts a multipart content type', () async {
       final server = await TestServer.start(
         LiteServer(
@@ -211,6 +271,17 @@ void main() {
           '/probe',
           body: 'x',
           headers: {'content-type': 'text/plain; boundary=fake'},
+        ))
+            .json,
+        {'multipart': false},
+      );
+
+      expect(
+        (await server.send(
+          'POST',
+          '/probe',
+          body: 'x',
+          headers: {'content-type': ';;;malformed;;;'},
         ))
             .json,
         {'multipart': false},
@@ -383,7 +454,78 @@ void main() {
         headers: {'content-type': 'multipart/form-data'},
       );
 
-      expect(response.statusCode, HttpStatus.internalServerError);
+      expect(response.statusCode, HttpStatus.badRequest);
+    });
+
+    test('returns 400 on malformed multipart body instead of 500', () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.post(
+              path: '/upload',
+              handler: (request, payload) async {
+                await request.multipartData().drain<void>();
+                await request.response.ok();
+              },
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final response = await server.send(
+        'POST',
+        '/upload',
+        body: '--bound\r\nBadHeaderWithoutColon\r\n\r\ndata',
+        headers: {'content-type': 'multipart/form-data; boundary=bound'},
+      );
+
+      expect(response.statusCode, HttpStatus.badRequest);
+    });
+
+    test('rejects multipart exceeding maxParts with 400', () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.post(
+              path: '/upload',
+              handler: (request, payload) async {
+                await request.multipartData(maxParts: 2).drain<void>();
+                await request.response.ok();
+              },
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final form = buildMultipart([
+        (name: 'a', filename: null, contentType: null, value: ''),
+        (name: 'b', filename: null, contentType: null, value: ''),
+        (name: 'c', filename: null, contentType: null, value: ''),
+      ]);
+
+      final response = await server.send(
+        'POST',
+        '/upload',
+        body: form.body,
+        headers: {'content-type': form.contentType},
+      );
+
+      expect(response.statusCode, HttpStatus.badRequest);
+    });
+
+    test('safeFilename strips path traversal segments and dotfiles', () {
+      const evil = HttpMultiPartData(
+        {'filename': '../../etc/passwd'},
+        [],
+      );
+      const hidden = HttpMultiPartData({'filename': '.env'}, []);
+      const ok = HttpMultiPartData({'filename': 'photo.png'}, []);
+
+      expect(evil.safeFilename, 'passwd');
+      expect(hidden.safeFilename, isNull);
+      expect(ok.safeFilename, 'photo.png');
     });
   });
 }

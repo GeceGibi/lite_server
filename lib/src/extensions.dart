@@ -33,7 +33,19 @@ extension HttpResponseHelpers on HttpResponse {
     final payload = body ?? message;
 
     if (payload != null) {
-      write(payload);
+      if (contentType == null && headers.contentType == null) {
+        headers.contentType = ContentType.text;
+      }
+
+      if (payload is String) {
+        final encoded = utf8.encode(payload);
+        if (headers.contentLength == -1) {
+          headers.contentLength = encoded.length;
+        }
+        add(encoded);
+      } else {
+        write(payload);
+      }
     }
 
     await close();
@@ -50,6 +62,24 @@ extension HttpResponseHelpers on HttpResponse {
       message: message,
       contentType: contentType,
     );
+  }
+
+  Future<void> created({
+    Object? body,
+    String? message,
+    ContentType? contentType,
+  }) async {
+    await status(
+      HttpStatus.created,
+      body: body,
+      message: message,
+      contentType: contentType,
+    );
+  }
+
+  Future<void> noContent() async {
+    statusCode = HttpStatus.noContent;
+    await close();
   }
 
   /// Encodes [data] as JSON and closes the response.
@@ -98,23 +128,29 @@ extension HttpResponseHelpers on HttpResponse {
     await status(HttpStatus.badRequest, message: message);
   }
 
-  /// Streams the file at [path] to the client.
+  /// Streams the file at [path] to the client without buffering it in memory.
   ///
-  /// The file is piped instead of buffered, so serving a large file does not
-  /// pull it into memory first.
+  /// Callers must never pass untrusted user input directly as [path]; use
+  /// [HttpStaticRoute] for serving user-addressed files.
   Future<void> file(String path, {String? mimeType}) async {
     final target = File(path);
+    final stat = target.statSync();
 
-    if (!target.existsSync()) {
+    if (stat.type != FileSystemEntityType.file) {
       await notFound(message: 'File not found');
       return;
     }
 
     headers
       ..contentType = _HttpUtils.contentTypeFor(path, mimeType)
-      ..contentLength = target.lengthSync();
+      ..contentLength = stat.size
+      ..set('X-Content-Type-Options', 'nosniff');
 
-    await target.openRead().pipe(this);
+    try {
+      await target.openRead().pipe(this);
+    } on IOException {
+      close().ignore();
+    }
   }
 }
 
@@ -123,6 +159,12 @@ extension HttpRequestHelpers on HttpRequest {
   /// [LiteServer.maxRequestSize] when the request is served by a [LiteServer].
   int get maxBodySize =>
       _maxBodySizes[this] ?? LiteServer.defaultMaxRequestSize;
+
+  /// Resolves the client IP address, trusting forwarded headers only when the
+  /// direct peer address is listed in [trustedProxies] (or `{'*'}`).
+  String clientIp({Set<String> trustedProxies = const {}}) {
+    return _HttpUtils.clientIp(this, trustedProxies: trustedProxies);
+  }
 
   /// Buffers the whole body.
   ///
@@ -134,11 +176,11 @@ extension HttpRequestHelpers on HttpRequest {
     final builder = BytesBuilder(copy: false);
 
     await for (final chunk in this) {
-      builder.add(chunk);
-
-      if (builder.length > limit) {
+      if (builder.length + chunk.length > limit) {
         throw HttpRequestTooLargeException(limit);
       }
+
+      builder.add(chunk);
     }
 
     return builder.takeBytes();
@@ -152,14 +194,34 @@ extension HttpRequestHelpers on HttpRequest {
   }
 
   /// Reads the body and decodes it as JSON.
+  ///
+  /// Throws [HttpBadRequestException] (answered with `400`) when the payload
+  /// is not valid UTF-8/JSON or does not match [T].
   Future<T> readBodyAsJson<T>({int? maxSize}) async {
     final body = await readBodyAsBytes(maxSize: maxSize);
-    return jsonDecode(utf8.decode(body)) as T;
+
+    try {
+      final decoded = jsonDecode(utf8.decode(body));
+      if (decoded is! T) {
+        throw const HttpBadRequestException('Unexpected JSON body type');
+      }
+      return decoded;
+    } on FormatException {
+      throw const HttpBadRequestException('Invalid JSON body');
+    }
+  }
+
+  ContentType? get _safeContentType {
+    try {
+      return headers.contentType;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Whether the body is a `multipart/*` payload with a boundary.
   bool get isMultipart {
-    final contentType = headers.contentType;
+    final contentType = _safeContentType;
 
     return contentType != null &&
         contentType.primaryType == 'multipart' &&
@@ -168,14 +230,20 @@ extension HttpRequestHelpers on HttpRequest {
 
   /// Streams the parts of a `multipart/*` body.
   ///
-  /// Parts are yielded as they arrive and each one is collected through a
-  /// [BytesBuilder], so a large upload no longer costs quadratic time in the
-  /// number of chunks.
-  Stream<HttpMultiPartData> multipartData({int? maxSize}) async* {
-    final contentType = headers.contentType;
+  /// Enforces [maxSize] on the raw incoming byte stream (boundaries, headers,
+  /// and payloads combined), caps total parts at [maxParts], and caps each
+  /// part's headers at [maxHeaderBytes] to defend against part/header bombs.
+  Stream<HttpMultiPartData> multipartData({
+    int? maxSize,
+    int maxParts = 100,
+    int maxHeaderBytes = 16 * 1024,
+  }) async* {
+    final contentType = _safeContentType;
 
     if (contentType == null) {
-      throw const HttpMultipartException('Content-Type header is missing');
+      throw const HttpMultipartException(
+        'Content-Type header is missing or malformed',
+      );
     }
 
     final boundary = contentType.parameters['boundary'];
@@ -189,33 +257,156 @@ extension HttpRequestHelpers on HttpRequest {
     }
 
     final limit = maxSize ?? maxBodySize;
-    var total = 0;
+    var partCount = 0;
 
-    final parts = MimeMultipartTransformer(boundary).bind(this);
+    final parts = _bindSafeMultipart(this, boundary, limit);
 
-    await for (final part in parts) {
-      final partHeaders = Map<String, String>.from(part.headers);
-      final contentDisposition = partHeaders.remove('content-disposition');
-      final builder = BytesBuilder(copy: false);
-
-      await for (final chunk in part) {
-        total += chunk.length;
-
-        if (total > limit) {
-          throw HttpRequestTooLargeException(limit);
+    try {
+      await for (final part in parts) {
+        partCount++;
+        if (partCount > maxParts) {
+          throw HttpMultipartException(
+            'Too many multipart parts (max $maxParts)',
+          );
         }
 
-        builder.add(chunk);
-      }
+        var headerBytes = 0;
+        for (final entry in part.headers.entries) {
+          headerBytes += entry.key.length + entry.value.length;
+          if (headerBytes > maxHeaderBytes) {
+            throw const HttpMultipartException(
+              'Multipart part headers too large',
+            );
+          }
+        }
 
-      yield HttpMultiPartData(
-        {
-          ...parseContentDisposition(contentDisposition),
-          ...partHeaders,
-        },
-        builder.takeBytes(),
-      );
+        final partHeaders = Map<String, String>.from(part.headers);
+        final contentDisposition = partHeaders.remove('content-disposition');
+        final builder = BytesBuilder(copy: false);
+
+        await part.forEach(builder.add);
+
+        yield HttpMultiPartData(
+          {
+            ...parseContentDisposition(contentDisposition),
+            ...partHeaders,
+          },
+          builder.takeBytes(),
+        );
+      }
+    } on MimeMultipartException catch (e) {
+      throw HttpMultipartException(e.message);
     }
+  }
+
+  /// Binds [MimeMultipartTransformer] with a raw byte ceiling and traps
+  /// synchronous [MimeMultipartException] throws inside `package:mime`'s
+  /// `onData`/`onDone` callbacks so malformed uploads become `400` instead of
+  /// crashing the isolate.
+  static Stream<MimeMultipart> _bindSafeMultipart(
+    Stream<List<int>> source,
+    String boundary,
+    int limit,
+  ) {
+    final output = StreamController<MimeMultipart>();
+    final input = StreamController<List<int>>(sync: true);
+    StreamSubscription<List<int>>? sourceSub;
+    StreamSubscription<MimeMultipart>? partsSub;
+    var total = 0;
+    var closed = false;
+
+    void fail(Object error, [StackTrace? stackTrace]) {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      sourceSub?.cancel().ignore();
+      partsSub?.cancel().ignore();
+      if (!output.isClosed) {
+        output.addError(error, stackTrace);
+        output.close().ignore();
+      }
+      if (!input.isClosed) {
+        input.close().ignore();
+      }
+    }
+
+    input
+      ..onPause = () {
+        sourceSub?.pause();
+      }
+      ..onResume = () {
+        sourceSub?.resume();
+      };
+
+    output
+      ..onPause = () {
+        partsSub?.pause();
+      }
+      ..onResume = () {
+        partsSub?.resume();
+      }
+      ..onListen = () {
+      runZonedGuarded(
+        () {
+          partsSub =
+              MimeMultipartTransformer(boundary).bind(input.stream).listen(
+            output.add,
+            onError: (Object error, StackTrace stackTrace) {
+              if (error is MimeMultipartException) {
+                fail(HttpMultipartException(error.message), stackTrace);
+              } else {
+                fail(error, stackTrace);
+              }
+            },
+            onDone: () {
+              if (!closed) {
+                closed = true;
+                output.close().ignore();
+              }
+            },
+          );
+        },
+        (error, stackTrace) {
+          if (error is MimeMultipartException) {
+            fail(HttpMultipartException(error.message), stackTrace);
+          } else {
+            fail(error, stackTrace);
+          }
+        },
+      );
+
+      sourceSub = source.listen(
+        (chunk) {
+          if (closed) {
+            return;
+          }
+          total += chunk.length;
+          if (total > limit) {
+            fail(HttpRequestTooLargeException(limit));
+            return;
+          }
+          input.add(chunk);
+        },
+        onError: fail,
+        onDone: () {
+          if (!closed && !input.isClosed) {
+            input.close().ignore();
+          }
+        },
+      );
+    };
+
+    output.onCancel = () async {
+      closed = true;
+      await sourceSub?.cancel();
+      await partsSub?.cancel();
+      if (!input.isClosed) {
+        await input.close();
+      }
+    };
+
+    return output.stream;
   }
 
   /// Parses a `content-disposition` value into its lower cased parameters.
@@ -272,8 +463,16 @@ class HttpMultiPartData {
   /// Form field name, when the part declares one.
   String? get name => info['name'];
 
-  /// File name, when the part is a file upload.
+  /// Raw file name declared by the client (untrusted; prefer [safeFilename]
+  /// before using on a filesystem).
   String? get filename => info['filename'];
+
+  /// Sanitized single-segment file name stripped of path separators, control
+  /// characters, and leading dots, or `null` when missing/unsafe.
+  String? get safeFilename {
+    final raw = filename;
+    return raw == null ? null : _HttpUtils.safeFilename(raw);
+  }
 
   /// Media type declared for the part.
   String? get contentType => info['content-type'];

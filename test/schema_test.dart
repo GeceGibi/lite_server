@@ -1,0 +1,422 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:lite_server/lite_server.dart';
+import 'package:test/test.dart';
+
+import 'helpers.dart';
+
+class _CreateUserSchema extends HttpSchema {
+  final HttpField<bool> notify = HttpField.boolean(
+    'notify',
+    source: FieldSource.query,
+    required: false,
+    defaultValue: false,
+  );
+  final HttpField<String> apiKey = HttpField.string(
+    'x-api-key',
+    source: FieldSource.header,
+    required: false,
+  );
+  final HttpField<String> email = HttpField.string(
+    'email',
+    minLength: 5,
+    maxLength: 120,
+    pattern: r'^[^@]+@[^@]+\.[^@]+$',
+  );
+  final HttpField<int> age = HttpField.integer('age', min: 18, max: 120);
+  final HttpField<List<String>> roles = HttpField.list<String>(
+    'roles',
+    item: HttpField.string('role', enumValues: ['admin', 'user', 'editor']),
+    maxItems: 3,
+    required: false,
+  );
+  final HttpField<Map<String, Object?>> address = HttpField.object(
+    'address',
+    required: false,
+    fields: [
+      HttpField.string('city'),
+      HttpField.string('zip', required: false),
+    ],
+  );
+
+  @override
+  List<HttpField<Object?>> get fields => [
+        notify,
+        apiKey,
+        email,
+        age,
+        roles,
+        address,
+      ];
+}
+
+class _FlexibleSchema extends HttpSchema {
+  final HttpField<String> name = HttpField.string('name');
+
+  @override
+  bool get allowUnknownBodyFields => true;
+
+  @override
+  List<HttpField<Object?>> get fields => [name];
+}
+
+class _CustomValidatorSchema extends HttpSchema {
+  final HttpField<String> code = HttpField.string(
+    'code',
+    minLength: 3,
+    validator: (v) {
+      final normalized = v.trim().toUpperCase();
+      return normalized.startsWith('TR-') ? normalized : null;
+    },
+    errorMessage: 'Code must start with TR-',
+  );
+
+  @override
+  List<HttpField<Object?>> get fields => [code];
+}
+
+class _SilentErrorSchema extends HttpSchema {
+  final HttpField<String> name = HttpField.string('name', minLength: 3);
+
+  @override
+  bool get useSchemaError => false;
+
+  @override
+  List<HttpField<Object?>> get fields => [name];
+}
+
+class _CustomErrorResponseSchema extends HttpSchema {
+  final HttpField<String> name = HttpField.string('name', minLength: 3);
+
+  @override
+  List<HttpField<Object?>> get fields => [name];
+
+  @override
+  FutureOr<void> onValidationError(
+    HttpRequest request,
+    List<String> errors,
+  ) {
+    return request.response.json(
+      {'ok': false, 'count': errors.length},
+      code: HttpStatus.unprocessableEntity,
+    );
+  }
+}
+
+void main() {
+  group('HttpSchema validation', () {
+    test('routes without schema accept arbitrary payloads unchanged', () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.post(
+              path: '/free',
+              handler: (req, payload) async {
+                final body = await req.readBodyAsString();
+                await req.response.ok(body: body);
+              },
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final res = await server.send('POST', '/free', body: 'anything goes');
+      expect(res.statusCode, HttpStatus.ok);
+      expect(res.body, 'anything goes');
+    });
+
+    test('validates body, query, header and exposes typed fields', () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.post(
+              path: '/users',
+              schema: _CreateUserSchema.new,
+              handler: (req, payload) async {
+                final s = payload.schema<_CreateUserSchema>();
+                await req.response.json({
+                  'email': s.email.value,
+                  'age': s.age.value,
+                  'notify': s.notify.value,
+                  'apiKey': s.apiKey.valueOrNull,
+                  'roles': s.roles.valueOrNull,
+                  'address': s.address.valueOrNull,
+                });
+              },
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final res = await server.send(
+        'POST',
+        '/users?notify=true',
+        headers: {
+          'content-type': 'application/json',
+          'x-api-key': 'secret-1',
+        },
+        body: jsonEncode({
+          'email': 'ada@example.com',
+          'age': 32,
+          'roles': ['admin', 'editor'],
+          'address': {'city': 'Istanbul'},
+        }),
+      );
+
+      expect(res.statusCode, HttpStatus.ok);
+      expect(res.json, {
+        'email': 'ada@example.com',
+        'age': 32,
+        'notify': true,
+        'apiKey': 'secret-1',
+        'roles': ['admin', 'editor'],
+        'address': {'city': 'Istanbul'},
+      });
+    });
+
+    test('HttpRoute.typed passes schema directly to handler', () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.typed<_CreateUserSchema>(
+              path: '/typed',
+              methods: const {'POST'},
+              schema: _CreateUserSchema.new,
+              handler: (req, payload, input) => req.response.json({
+                'email': input.email.value,
+                'notify': input.notify.value,
+              }),
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final res = await server.send(
+        'POST',
+        '/typed',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'email': 'bob@example.com', 'age': 25}),
+      );
+
+      expect(res.statusCode, HttpStatus.ok);
+      expect(res.json, {'email': 'bob@example.com', 'notify': false});
+    });
+
+    test('rejects invalid types, constraints, and unknown fields with 400',
+        () async {
+      var handlerCalled = false;
+
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.post(
+              path: '/users',
+              schema: _CreateUserSchema.new,
+              handler: (req, payload) async {
+                handlerCalled = true;
+                await req.response.ok();
+              },
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final res = await server.send(
+        'POST',
+        '/users?notify=maybe',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({
+          'email': 'bad',
+          'age': 12,
+          'roles': ['superadmin'],
+          'isAdmin': true,
+        }),
+      );
+
+      expect(handlerCalled, isFalse);
+      expect(res.statusCode, HttpStatus.badRequest);
+
+      final body = res.json! as Map<String, Object?>;
+      expect(body['error'], 'Validation failed');
+      final details = (body['details']! as List).cast<String>();
+      expect(details, anyElement(contains('notify')));
+      expect(details, anyElement(contains('email')));
+      expect(details, anyElement(contains('age')));
+      expect(details, anyElement(contains('roles[0]')));
+      expect(details, anyElement(contains('Unknown body field "isAdmin"')));
+    });
+
+    test('allows extra body fields when allowUnknownBodyFields is true',
+        () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.post(
+              path: '/flex',
+              schema: _FlexibleSchema.new,
+              handler: (req, payload) => req.response.json({
+                'name': payload.schema<_FlexibleSchema>().name.value,
+              }),
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final res = await server.send(
+        'POST',
+        '/flex',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'name': 'ok', 'extra': 123}),
+      );
+
+      expect(res.statusCode, HttpStatus.ok);
+      expect(res.json, {'name': 'ok'});
+    });
+
+    test('isolates schema instances across concurrent requests', () async {
+      final firstEntered = Completer<void>();
+      final releaseFirst = Completer<void>();
+
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.typed<_CreateUserSchema>(
+              path: '/concurrent',
+              methods: const {'POST'},
+              schema: _CreateUserSchema.new,
+              handler: (req, payload, input) async {
+                if (input.email.value == 'first@example.com') {
+                  firstEntered.complete();
+                  await releaseFirst.future;
+                }
+                await req.response.json({
+                  'email': input.email.value,
+                  'age': input.age.value,
+                });
+              },
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final firstFuture = server.send(
+        'POST',
+        '/concurrent',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'email': 'first@example.com', 'age': 20}),
+      );
+
+      await firstEntered.future;
+
+      final secondRes = await server.send(
+        'POST',
+        '/concurrent',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'email': 'second@example.com', 'age': 40}),
+      );
+
+      releaseFirst.complete();
+      final firstRes = await firstFuture;
+
+      expect(firstRes.json, {'email': 'first@example.com', 'age': 20});
+      expect(secondRes.json, {'email': 'second@example.com', 'age': 40});
+    });
+
+    test('custom validator transforms accepted value and rejects null with 400',
+        () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.typed<_CustomValidatorSchema>(
+              path: '/code',
+              methods: const {'POST'},
+              schema: _CustomValidatorSchema.new,
+              handler: (req, _, input) =>
+                  req.response.json({'code': input.code.value}),
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final ok = await server.send(
+        'POST',
+        '/code',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'code': '  tr-42  '}),
+      );
+      expect(ok.statusCode, HttpStatus.ok);
+      expect(ok.json, {'code': 'TR-42'});
+
+      final bad = await server.send(
+        'POST',
+        '/code',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'code': 'us-42'}),
+      );
+      expect(bad.statusCode, HttpStatus.badRequest);
+      expect(
+        (bad.json! as Map)['details'],
+        ['Code must start with TR-'],
+      );
+    });
+
+    test('useSchemaError: false returns bare 400 with empty body', () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.post(
+              path: '/silent',
+              schema: _SilentErrorSchema.new,
+              handler: (req, _) => req.response.ok(),
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final res = await server.send(
+        'POST',
+        '/silent',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'name': 'a'}),
+      );
+
+      expect(res.statusCode, HttpStatus.badRequest);
+      expect(res.body, isEmpty);
+    });
+
+    test('custom schema can override onValidationError', () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.post(
+              path: '/custom-err',
+              schema: _CustomErrorResponseSchema.new,
+              handler: (req, _) => req.response.ok(),
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final res = await server.send(
+        'POST',
+        '/custom-err',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'name': 'a'}),
+      );
+
+      expect(res.statusCode, HttpStatus.unprocessableEntity);
+      expect(res.json, {'ok': false, 'count': 1});
+    });
+  });
+}

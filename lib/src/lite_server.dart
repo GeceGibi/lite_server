@@ -10,8 +10,9 @@ part 'controller.dart';
 part 'utils.dart';
 part 'extensions.dart';
 part 'models.dart';
+part 'schema.dart';
 
-typedef HttpErrorCallback = void Function(
+typedef HttpErrorCallback = FutureOr<void> Function(
   HttpRequest request,
   Object? error,
   StackTrace stackTrace,
@@ -23,13 +24,38 @@ class LiteServer {
     this.onRouteNotFound,
     this.onError,
     this.maxRequestSize = defaultMaxRequestSize,
+    this.maxUriLength = defaultMaxUriLength,
+    this.maxConcurrentRequests,
     this.requestTimeout = const Duration(seconds: 30),
   }) {
+    if (maxRequestSize <= 0) {
+      throw RangeError.value(maxRequestSize, 'maxRequestSize', 'must be > 0');
+    }
+    if (maxUriLength <= 0) {
+      throw RangeError.value(maxUriLength, 'maxUriLength', 'must be > 0');
+    }
+    if (maxConcurrentRequests != null && maxConcurrentRequests! <= 0) {
+      throw RangeError.value(
+        maxConcurrentRequests!,
+        'maxConcurrentRequests',
+        'must be > 0',
+      );
+    }
+    if (requestTimeout != null && requestTimeout!.isNegative) {
+      throw ArgumentError.value(
+        requestTimeout,
+        'requestTimeout',
+        'must not be negative',
+      );
+    }
     generateRouteMap();
   }
 
   /// Default ceiling for request bodies, 10MB.
   static const int defaultMaxRequestSize = 10 * 1024 * 1024;
+
+  /// Default ceiling for request URI length, 8KB.
+  static const int defaultMaxUriLength = 8 * 1024;
 
   final List<HttpRoute> routes;
   final FutureOr<void> Function(HttpRequest request)? onRouteNotFound;
@@ -40,18 +66,36 @@ class LiteServer {
   /// without a declared length cannot slip past it.
   final int maxRequestSize;
 
-  /// How long a request may take before it is answered with `408`.
-  final Duration requestTimeout;
+  /// Maximum accepted length of `request.uri.toString()`. Requests exceeding
+  /// this ceiling are rejected immediately with `414 Request-URI Too Long`.
+  final int maxUriLength;
+
+  /// Optional upper bound on in-flight requests per isolate. Excess requests
+  /// receive `503 Service Unavailable` immediately.
+  final int? maxConcurrentRequests;
+
+  /// How long a request may take before it is answered with `408` and closed.
+  /// Set to `null` to disable per-request timeouts (e.g. for SSE/streaming).
+  final Duration? requestTimeout;
 
   /// Controllers passed to the most recent [listen] call.
   List<HttpController> controllers = [];
 
   /// Absolute route path to every route registered for that path.
-  ///
-  /// A path may hold more than one route as long as their methods do not
-  /// overlap, which is what makes `GET /user/<id>` and `POST /user/<id>`
-  /// coexist.
   final routeMap = <String, List<_HttpRouteMapper>>{};
+
+  /// Registered route paths in deterministic order.
+  List<String> get registeredPaths => List.unmodifiable(routeMap.keys);
+
+  /// Read-only descriptors of every registered route, usable by external
+  /// introspection tools and OpenAPI / Scalar documentation controllers.
+  List<HttpRouteInfo> get routesInfo => List.unmodifiable([
+        for (final entries in routeMap.values)
+          for (final mapper in entries) mapper.toInfo(),
+      ]);
+
+  /// Canonical path (`<name>` -> `<_>`) map used for duplicate detection.
+  final _canonicalRoutes = <String, List<_HttpRouteMapper>>{};
 
   /// Paths without placeholders, matched with a map lookup.
   final _literalRoutes = <String, List<_HttpRouteMapper>>{};
@@ -61,6 +105,11 @@ class LiteServer {
 
   /// [HttpStaticRoute] mount points, matched by path prefix.
   final _staticFileRoutes = <_HttpRouteMapper>[];
+
+  int _activeRequests = 0;
+
+  /// Current number of in-flight requests being handled by this server.
+  int get activeRequests => _activeRequests;
 
   /// Starts handling requests from [server].
   ///
@@ -94,9 +143,10 @@ class LiteServer {
   /// Rebuilds the route table from [routes].
   ///
   /// Throws an [ArgumentError] when a path is nested incorrectly or when two
-  /// routes claim the same path and method.
+  /// routes claim the same path structure and method.
   void generateRouteMap() {
     routeMap.clear();
+    _canonicalRoutes.clear();
     _literalRoutes.clear();
     _dynamicRoutes.clear();
     _staticFileRoutes.clear();
@@ -146,9 +196,10 @@ class LiteServer {
   }
 
   void _register(_HttpRouteMapper mapper) {
-    final siblings = routeMap.putIfAbsent(mapper.path, () => []);
+    final canonicalSiblings =
+        _canonicalRoutes.putIfAbsent(mapper.canonicalPath, () => []);
 
-    for (final sibling in siblings) {
+    for (final sibling in canonicalSiblings) {
       final overlap = sibling.methods.intersection(mapper.methods);
 
       if (overlap.isNotEmpty) {
@@ -160,7 +211,8 @@ class LiteServer {
       }
     }
 
-    siblings.add(mapper);
+    canonicalSiblings.add(mapper);
+    routeMap.putIfAbsent(mapper.path, () => []).add(mapper);
 
     if (mapper.isStaticFileRoute) {
       _staticFileRoutes.add(mapper);
@@ -181,14 +233,18 @@ class LiteServer {
   /// file mounts, so a concrete route always wins over a broader one.
   _RouteResolution _resolve(String requestPath, String method) {
     final path = _HttpUtils.normalizeRequestPath(requestPath);
-    final allowedMethods = <String>{};
+    final upperMethod = method.toUpperCase();
+    Set<String>? allowedMethods;
 
-    for (final mapper in _literalRoutes[path] ?? const <_HttpRouteMapper>[]) {
-      if (mapper.methods.contains(method)) {
-        return _RouteResolution(mapper: mapper);
+    final literalMatches = _literalRoutes[path];
+    if (literalMatches != null) {
+      for (final mapper in literalMatches) {
+        if (mapper.methods.contains(upperMethod)) {
+          return _RouteResolution(mapper: mapper);
+        }
+
+        (allowedMethods ??= <String>{}).addAll(mapper.methods);
       }
-
-      allowedMethods.addAll(mapper.methods);
     }
 
     for (final mapper in _dynamicRoutes) {
@@ -202,11 +258,11 @@ class LiteServer {
         continue;
       }
 
-      if (mapper.methods.contains(method)) {
+      if (mapper.methods.contains(upperMethod)) {
         return _RouteResolution(mapper: mapper, pathParameters: params);
       }
 
-      allowedMethods.addAll(mapper.methods);
+      (allowedMethods ??= <String>{}).addAll(mapper.methods);
     }
 
     for (final mapper in _staticFileRoutes) {
@@ -214,14 +270,14 @@ class LiteServer {
         continue;
       }
 
-      if (mapper.methods.contains(method)) {
+      if (mapper.methods.contains(upperMethod)) {
         return _RouteResolution(mapper: mapper);
       }
 
-      allowedMethods.addAll(mapper.methods);
+      (allowedMethods ??= <String>{}).addAll(mapper.methods);
     }
 
-    return _RouteResolution(allowedMethods: allowedMethods);
+    return _RouteResolution(allowedMethods: allowedMethods ?? const {});
   }
 
   static bool _isUnderMount(String path, String mountPath) {
@@ -246,13 +302,18 @@ class LiteServer {
   ) async {
     for (final controller in controllers) {
       errorListeners.add(controller.onError);
-      final behavior = await controller.onRequest(request);
+      final result = controller.onRequest(request);
+      final behavior = result is Future<HttpControllerBehavior>
+          ? await result
+          : result;
 
       if (!behavior.next) {
         return false;
       }
 
-      extras.addAll(behavior.extra);
+      if (behavior.extra.isNotEmpty) {
+        extras.addAll(behavior.extra);
+      }
     }
 
     return true;
@@ -263,27 +324,55 @@ class LiteServer {
     List<HttpController> globalControllers, [
     HttpErrorCallback? listenOnError,
   ]) async {
-    final errorListeners = <HttpErrorCallback>[];
+    final concurrencyCap = maxConcurrentRequests;
+    if (concurrencyCap != null && _activeRequests >= concurrencyCap) {
+      await _respondQuietly(
+        request,
+        HttpStatus.serviceUnavailable,
+        'Server busy',
+        closeConnection: true,
+      );
+      return;
+    }
 
+    _activeRequests++;
+
+    final errorListeners = <HttpErrorCallback>[];
     var timedOut = false;
 
-    final timeoutTimer = Timer(requestTimeout, () {
-      timedOut = true;
+    final timeoutTimer = requestTimeout == null
+        ? null
+        : Timer(requestTimeout!, () {
+            timedOut = true;
 
-      try {
-        request.response.statusCode = HttpStatus.requestTimeout;
-        request.response.close().ignore();
-      } catch (_) {
-        // The response was already committed, nothing left to send.
-      }
-    });
+            try {
+              request.response
+                ..persistentConnection = false
+                ..statusCode = HttpStatus.requestTimeout;
+            } catch (_) {
+              // Headers already sent; still close below to break slow reads.
+            }
+
+            request.response.close().ignore();
+          });
 
     /// Published so the body helpers can enforce the same ceiling while they
     /// read, without every handler having to pass it around.
     _maxBodySizes[request] = maxRequestSize;
 
     try {
+      final uri = request.uri;
+      if (uri.path.length + uri.query.length > maxUriLength) {
+        request.response.persistentConnection = false;
+        await request.response.status(
+          HttpStatus.requestUriTooLong,
+          message: 'Request URI too long',
+        );
+        return;
+      }
+
       if (request.headers.contentLength > maxRequestSize) {
+        request.response.persistentConnection = false;
         await request.response.status(
           HttpStatus.requestEntityTooLarge,
           message: 'Request too large',
@@ -294,20 +383,20 @@ class LiteServer {
       final extras = <String, Object?>{};
 
       /// Global controllers run for every request, matched or not.
-      if (!await _runControllers(
-        globalControllers,
-        request,
-        extras,
-        errorListeners,
-      )) {
+      if (globalControllers.isNotEmpty &&
+          !await _runControllers(
+            globalControllers,
+            request,
+            extras,
+            errorListeners,
+          )) {
         return;
       }
 
-      final resolution = _resolve(request.uri.path, request.method);
+      final resolution = _resolve(uri.path, request.method);
       final mapper = resolution.mapper;
 
       if (mapper == null) {
-        ///! The path exists but not for this method.
         if (resolution.allowedMethods.isNotEmpty) {
           request.response.headers.set(
             HttpHeaders.allowHeader,
@@ -327,13 +416,21 @@ class LiteServer {
         return;
       }
 
-      if (!await _runControllers(
-        mapper.controllers,
-        request,
-        extras,
-        errorListeners,
-      )) {
+      if (mapper.controllers.isNotEmpty &&
+          !await _runControllers(
+            mapper.controllers,
+            request,
+            extras,
+            errorListeners,
+          )) {
         return;
+      }
+
+      HttpSchema? validatedSchema;
+      final schemaFactory = mapper.route.schema;
+      if (schemaFactory != null) {
+        validatedSchema = schemaFactory();
+        await validatedSchema._validate(request);
       }
 
       await mapper.route.handler!(
@@ -342,31 +439,10 @@ class LiteServer {
           path: mapper.path,
           extras: extras,
           pathParameters: resolution.pathParameters,
+          schema: validatedSchema,
         ),
       );
     } catch (error, stackTrace) {
-      for (final callback in errorListeners) {
-        try {
-          callback(request, error, stackTrace);
-        } catch (e) {
-          // ignore: avoid_print
-          print('Error in error listener: $e');
-        }
-      }
-
-      final handler = onError ?? listenOnError;
-
-      if (handler != null) {
-        try {
-          handler(request, error, stackTrace);
-        } catch (e) {
-          // ignore: avoid_print
-          print('Error in global error handler: $e');
-        }
-        return;
-      }
-
-      /// The timeout already answered this request.
       if (timedOut) {
         return;
       }
@@ -380,23 +456,88 @@ class LiteServer {
         return;
       }
 
+      if (error is HttpValidationException) {
+        final failedSchema = error.schema;
+        if (failedSchema != null) {
+          try {
+            await failedSchema.onValidationError(request, error.errors);
+          } catch (_) {
+            // Response already committed or client disconnected.
+          }
+          return;
+        }
+
+        await _respondJsonQuietly(
+          request,
+          HttpStatus.badRequest,
+          {'error': error.message, 'details': error.errors},
+        );
+        return;
+      }
+
+      if (error is HttpBadRequestException) {
+        await _respondQuietly(
+          request,
+          HttpStatus.badRequest,
+          error.message,
+        );
+        return;
+      }
+
+      for (final callback in errorListeners) {
+        try {
+          await callback(request, error, stackTrace);
+        } catch (e) {
+          // ignore: avoid_print
+          print('Error in error listener: $e');
+        }
+      }
+
+      final handler = listenOnError ?? onError;
+
+      if (handler != null) {
+        try {
+          await handler(request, error, stackTrace);
+        } catch (e) {
+          // ignore: avoid_print
+          print('Error in global error handler: $e');
+        }
+        return;
+      }
+
       await _respondQuietly(request, HttpStatus.internalServerError, null);
     } finally {
-      timeoutTimer.cancel();
+      timeoutTimer?.cancel();
       _maxBodySizes[request] = null;
+      _activeRequests--;
     }
   }
 
   /// Sends [statusCode], swallowing the failure when the response is already
-  /// committed or the client is gone. Without this the error path itself would
-  /// throw and surface as an unhandled asynchronous error.
+  /// committed or the client is gone.
   static Future<void> _respondQuietly(
     HttpRequest request,
     int statusCode,
-    String? message,
+    String? message, {
+    bool closeConnection = false,
+  }) async {
+    try {
+      if (closeConnection) {
+        request.response.persistentConnection = false;
+      }
+      await request.response.status(statusCode, message: message);
+    } catch (_) {
+      // Nothing can be delivered anymore.
+    }
+  }
+
+  static Future<void> _respondJsonQuietly(
+    HttpRequest request,
+    int statusCode,
+    Object data,
   ) async {
     try {
-      await request.response.status(statusCode, message: message);
+      await request.response.json(data, code: statusCode);
     } catch (_) {
       // Nothing can be delivered anymore.
     }

@@ -11,13 +11,17 @@ class _HttpRouteMapper {
         methods = {
           for (final method in route.methods) method.toUpperCase(),
         },
-        _compiled = _HttpUtils.compile(path);
+        canonicalPath = _HttpUtils.canonicalPath(path),
+        _compiled = _HttpUtils.compile(path),
+        schemaSample = route.schema?.call();
 
   final HttpRoute route;
   final List<HttpController> controllers;
   final String path;
+  final String canonicalPath;
   final Set<String> methods;
   final bool isStaticFileRoute;
+  final HttpSchema? schemaSample;
 
   final (RegExp?, List<String>) _compiled;
 
@@ -26,6 +30,35 @@ class _HttpRouteMapper {
 
   /// Whether the path contains at least one `<parameter>` placeholder.
   bool get isDynamic => _compiled.$1 != null;
+
+  HttpRouteInfo toInfo() => HttpRouteInfo(
+        path: path,
+        methods: Set.unmodifiable(methods),
+        pathParameters: List.unmodifiable(parameterNames),
+        isStatic: isStaticFileRoute,
+        schema: schemaSample,
+      );
+}
+
+/// Public, read-only descriptor of a registered route for introspection and
+/// documentation generators (such as OpenAPI / Scalar).
+class HttpRouteInfo {
+  const HttpRouteInfo({
+    required this.path,
+    required this.methods,
+    required this.pathParameters,
+    required this.isStatic,
+    this.schema,
+  });
+
+  final String path;
+  final Set<String> methods;
+  final List<String> pathParameters;
+  final bool isStatic;
+
+  /// Sample [HttpSchema] instance created once at route registration, or
+  /// `null` when the route defines no schema.
+  final HttpSchema? schema;
 }
 
 /// Outcome of resolving a request against the route table.
@@ -52,7 +85,8 @@ class HttpRoutePayload {
     this.path = '',
     this.pathParameters = const {},
     this.extras = const {},
-  });
+    HttpSchema? schema,
+  }) : _schema = schema;
 
   /// Registered path of the matched route, e.g. `/user/<id>`.
   final String path;
@@ -63,6 +97,8 @@ class HttpRoutePayload {
   /// Values contributed by the controllers that ran before the handler.
   final Map<String, Object?> extras;
 
+  final HttpSchema? _schema;
+
   /// Path parameter [name], or `null` when the route does not declare it.
   String? parameter(String name) => pathParameters[name];
 
@@ -71,6 +107,21 @@ class HttpRoutePayload {
     final value = extras[key];
     return value is T ? value : null;
   }
+
+  /// Validated [HttpSchema] instance of type [S] for this request.
+  ///
+  /// Throws [StateError] when the route has no schema or a different type.
+  S schema<S extends HttpSchema>() {
+    final value = _schema;
+    if (value is S) {
+      return value;
+    }
+
+    throw StateError('Expected schema of type $S, got ${value.runtimeType}');
+  }
+
+  /// Validated [HttpSchema] instance if the route declared one, or `null`.
+  HttpSchema? get rawSchema => _schema;
 }
 
 /// Thrown when a request body grows past the configured ceiling.
@@ -86,11 +137,21 @@ class HttpRequestTooLargeException implements Exception {
   String toString() => 'Request body exceeds the $limit byte limit';
 }
 
-/// Thrown when a `multipart/*` body cannot be read.
-class HttpMultipartException implements Exception {
-  const HttpMultipartException(this.message);
+/// Thrown when a client sends a malformed request body or header.
+///
+/// [LiteServer] turns this into a `400 Bad Request` response.
+class HttpBadRequestException implements Exception {
+  const HttpBadRequestException(this.message);
 
   final String message;
+
+  @override
+  String toString() => 'HttpBadRequestException: $message';
+}
+
+/// Thrown when a `multipart/*` body cannot be parsed.
+class HttpMultipartException extends HttpBadRequestException {
+  const HttpMultipartException(super.message);
 
   @override
   String toString() => 'HttpMultipartException: $message';

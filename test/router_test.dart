@@ -55,6 +55,35 @@ void main() {
       );
     });
 
+    test('rejects duplicate dynamic routes with different parameter names', () {
+      expect(
+        () => LiteServer(
+          routes: [
+            const HttpRoute.get(path: '/user/<id>', handler: _noop),
+            const HttpRoute.get(path: '/user/<name>', handler: _noop),
+          ],
+        ),
+        throwsA(isA<ArgumentError>()),
+      );
+    });
+
+    test('groups nested routes with HttpRoute.group', () {
+      final server = LiteServer(
+        routes: [
+          const HttpRoute.group(
+            path: '/v1',
+            routes: [
+              HttpRoute.get(path: 'items', handler: _noop),
+              HttpRoute.post(path: 'items', handler: _noop),
+            ],
+          ),
+        ],
+      );
+
+      expect(server.registeredPaths, ['/v1/items']);
+      expect(server.routeMap['/v1/items'], hasLength(2));
+    });
+
     test('rejects a duplicated path parameter name', () {
       expect(
         () => LiteServer(
@@ -120,6 +149,11 @@ void main() {
               handler: (request, payload) =>
                   request.response.json(payload.pathParameters),
             ),
+            HttpRoute.get(
+              path: '/pair/<a>-<b>-<c>',
+              handler: (request, payload) =>
+                  request.response.json(payload.pathParameters),
+            ),
             HttpRoute.put(
               path: '/things/<id>',
               handler: (request, payload) =>
@@ -159,6 +193,10 @@ void main() {
 
     test('captures every parameter of a multi parameter path', () async {
       expect((await server.get('/files/x/y')).json, {'a': 'x', 'b': 'y'});
+      expect(
+        (await server.get('/pair/one-two-three')).json,
+        {'a': 'one', 'b': 'two', 'c': 'three'},
+      );
     });
 
     test('does not let a parameter span path segments', () async {

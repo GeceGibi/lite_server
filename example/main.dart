@@ -12,6 +12,10 @@ void main(List<String> arguments) async {
     routes: [
       homeRoute,
       HttpRoute.get(
+        path: '/health',
+        handler: (request, payload) => request.response.json({'ok': true}),
+      ),
+      HttpRoute.group(
         path: '/api',
         routes: [
           HttpRoute.get(
@@ -58,7 +62,7 @@ void main(List<String> arguments) async {
           await for (final part in request.multipartData()) {
             received.add(
               part.isFile
-                  ? '${part.filename} (${part.bytes.length} bytes)'
+                  ? '${part.safeFilename} (${part.bytes.length} bytes)'
                   : '${part.name}=${part.text()}',
             );
           }
@@ -79,10 +83,9 @@ void main(List<String> arguments) async {
       ),
     ],
     maxRequestSize: 5 * 1024 * 1024,
-    requestTimeout: const Duration(seconds: 60),
   );
 
-  print(liteServer.routeMap.keys.join('\n'));
+  print(liteServer.registeredPaths.join('\n'));
 
   for (var i = 0; i < 5; i++) {
     await Isolate.spawn(startServer, liteServer);
@@ -96,17 +99,23 @@ Future<void> startServer(LiteServer liteServer) async {
     InternetAddress.anyIPv4,
     9080,
     shared: true,
-  )
-    ..autoCompress = true
-    ..serverHeader = Isolate.current.hashCode.toString();
+  )..autoCompress = true;
 
   liteServer.listen(
     server,
     controllers: [
-      LoggerController(level: LogLevel.errors),
+      const SecurityHeadersController(),
+      LoggerController(
+        level: LogLevel.errors,
+        skipPaths: const {'/health'},
+      ),
       CorsOriginController(
-        allowedMethods: {'GET', 'POST', 'OPTIONS'},
-        allowedOrigins: {'http://localhost:3000'},
+        allowedMethods: const {'GET', 'HEAD', 'POST', 'OPTIONS'},
+        allowedOrigins: const {'https://example.com'},
+        allowCredentials: true,
+      ),
+      CsrfController(
+        trustedOrigins: const {'https://example.com'},
       ),
     ],
   );

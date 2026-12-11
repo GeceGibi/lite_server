@@ -6,7 +6,7 @@ import 'package:test/test.dart';
 import 'helpers.dart';
 
 void main() {
-  Future<TestServer> serve(CorsOriginController cors) {
+  Future<TestServer> serve(List<HttpController> controllers) {
     return TestServer.start(
       LiteServer(
         routes: [
@@ -16,66 +16,20 @@ void main() {
           ),
         ],
       ),
-      controllers: [cors],
+      controllers: controllers,
     );
   }
 
   group('CorsOriginController', () {
-    test('echoes a single allowed origin instead of the whole list', () async {
-      final server = await serve(
-        CorsOriginController(
-          allowedOrigins: {'https://a.test', 'https://b.test'},
-        ),
-      );
-      addTearDown(server.close);
-
-      final response = await server.get(
-        '/x',
-        headers: {'origin': 'https://b.test'},
-      );
-
+    test('rejects wildcard origin paired with credentials at construction', () {
       expect(
-        response.headers['access-control-allow-origin'],
-        ['https://b.test'],
+        () => CorsOriginController(allowCredentials: true),
+        throwsA(isA<ArgumentError>()),
       );
-      expect(response.header('vary'), contains('Origin'));
     });
 
-    test('omits the origin header for an origin outside the list', () async {
-      final server = await serve(
-        CorsOriginController(allowedOrigins: {'https://a.test'}),
-      );
-      addTearDown(server.close);
-
-      final response = await server.get(
-        '/x',
-        headers: {'origin': 'https://evil.test'},
-      );
-
-      expect(response.header('access-control-allow-origin'), isNull);
-      expect(response.statusCode, HttpStatus.ok);
-    });
-
-    test('never pairs a wildcard origin with credentials', () async {
-      final server = await serve(CorsOriginController());
-      addTearDown(server.close);
-
-      final response = await server.get(
-        '/x',
-        headers: {'origin': 'https://any.test'},
-      );
-
-      expect(
-        response.header('access-control-allow-origin'),
-        'https://any.test',
-      );
-      expect(response.header('access-control-allow-credentials'), 'true');
-    });
-
-    test('uses a wildcard origin when credentials are off', () async {
-      final server = await serve(
-        CorsOriginController(allowCredentials: false),
-      );
+    test('uses wildcard origin without credentials by default', () async {
+      final server = await serve([CorsOriginController()]);
       addTearDown(server.close);
 
       final response = await server.get(
@@ -87,14 +41,74 @@ void main() {
       expect(response.header('access-control-allow-credentials'), isNull);
     });
 
-    test('answers a preflight with 204 and the negotiated headers', () async {
-      final server = await serve(
+    test('echoes a single allowed origin with credentials when explicitly set',
+        () async {
+      final server = await serve([
+        CorsOriginController(
+          allowedOrigins: {'https://a.test', 'https://b.test'},
+          allowCredentials: true,
+        ),
+      ]);
+      addTearDown(server.close);
+
+      final response = await server.get(
+        '/x',
+        headers: {'origin': 'https://b.test'},
+      );
+
+      expect(
+        response.headers['access-control-allow-origin'],
+        ['https://b.test'],
+      );
+      expect(response.header('access-control-allow-credentials'), 'true');
+      expect(response.header('vary'), contains('Origin'));
+    });
+
+    test('omits the origin header for an origin outside the list', () async {
+      final server = await serve([
+        CorsOriginController(allowedOrigins: {'https://a.test'}),
+      ]);
+      addTearDown(server.close);
+
+      final response = await server.get(
+        '/x',
+        headers: {'origin': 'https://evil.test'},
+      );
+
+      expect(response.header('access-control-allow-origin'), isNull);
+      expect(response.header('vary'), contains('Origin'));
+      expect(response.statusCode, HttpStatus.ok);
+    });
+
+    test('rejects Origin: null even with wildcard origins', () async {
+      final server = await serve([CorsOriginController()]);
+      addTearDown(server.close);
+
+      final response = await server.get(
+        '/x',
+        headers: {'origin': 'null'},
+      );
+
+      expect(response.header('access-control-allow-origin'), isNull);
+    });
+
+    test('allows HEAD requests by default', () async {
+      final server = await serve([CorsOriginController()]);
+      addTearDown(server.close);
+
+      final response = await server.send('HEAD', '/x');
+
+      expect(response.statusCode, HttpStatus.ok);
+    });
+
+    test('answers a valid preflight with 204 and negotiated headers', () async {
+      final server = await serve([
         CorsOriginController(
           allowedOrigins: {'https://a.test'},
           allowedMethods: {'GET', 'POST', 'OPTIONS'},
           maxAge: const Duration(minutes: 10),
         ),
-      );
+      ]);
       addTearDown(server.close);
 
       final response = await server.send(
@@ -111,8 +125,38 @@ void main() {
       expect(response.header('access-control-max-age'), '600');
     });
 
+    test('rejects a preflight from a disallowed origin with 403', () async {
+      final server = await serve([
+        CorsOriginController(allowedOrigins: {'https://a.test'}),
+      ]);
+      addTearDown(server.close);
+
+      final response = await server.send(
+        'OPTIONS',
+        '/x',
+        headers: {
+          'origin': 'https://evil.test',
+          'access-control-request-method': 'POST',
+        },
+      );
+
+      expect(response.statusCode, HttpStatus.forbidden);
+      expect(response.header('access-control-allow-origin'), isNull);
+      expect(response.header('access-control-allow-methods'), isNull);
+    });
+
+    test('lets non-CORS OPTIONS requests reach the route handler', () async {
+      final server = await serve([CorsOriginController()]);
+      addTearDown(server.close);
+
+      final response = await server.send('OPTIONS', '/x');
+
+      expect(response.statusCode, HttpStatus.ok);
+      expect(response.body, 'ok');
+    });
+
     test('omits an empty expose-headers header', () async {
-      final server = await serve(CorsOriginController());
+      final server = await serve([CorsOriginController()]);
       addTearDown(server.close);
 
       final response = await server.get(
@@ -125,15 +169,194 @@ void main() {
 
     test('refuses a method outside allowedMethods with an Allow header',
         () async {
-      final server = await serve(
+      final server = await serve([
         CorsOriginController(allowedMethods: {'GET'}),
-      );
+      ]);
       addTearDown(server.close);
 
       final response = await server.send('DELETE', '/x');
 
       expect(response.statusCode, HttpStatus.methodNotAllowed);
       expect(response.header('allow'), contains('GET'));
+    });
+  });
+
+  group('CsrfController', () {
+    test('allows safe methods even with cross-site fetch metadata', () async {
+      final server = await serve([CsrfController()]);
+      addTearDown(server.close);
+
+      final response = await server.get(
+        '/x',
+        headers: {
+          'sec-fetch-site': 'cross-site',
+          'origin': 'https://evil.test',
+        },
+      );
+
+      expect(response.statusCode, HttpStatus.ok);
+    });
+
+    test('blocks cross-site unsafe requests', () async {
+      final server = await serve([CsrfController()]);
+      addTearDown(server.close);
+
+      final response = await server.send(
+        'POST',
+        '/x',
+        headers: {
+          'sec-fetch-site': 'cross-site',
+          'origin': 'https://evil.test',
+        },
+      );
+
+      expect(response.statusCode, HttpStatus.forbidden);
+    });
+
+    test('allows same-origin unsafe requests', () async {
+      final server = await serve([CsrfController()]);
+      addTearDown(server.close);
+
+      final response = await server.send(
+        'POST',
+        '/x',
+        headers: {'sec-fetch-site': 'same-origin'},
+      );
+
+      expect(response.statusCode, HttpStatus.ok);
+    });
+
+    test('allows cross-site requests from trustedOrigins', () async {
+      final server = await serve([
+        CsrfController(trustedOrigins: {'https://app.example.com'}),
+      ]);
+      addTearDown(server.close);
+
+      final response = await server.send(
+        'POST',
+        '/x',
+        headers: {
+          'sec-fetch-site': 'cross-site',
+          'origin': 'https://app.example.com',
+        },
+      );
+
+      expect(response.statusCode, HttpStatus.ok);
+    });
+
+    test('blocks mismatched Origin when Sec-Fetch-Site is absent', () async {
+      final server = await serve([CsrfController()]);
+      addTearDown(server.close);
+
+      final response = await server.send(
+        'POST',
+        '/x',
+        headers: {'origin': 'https://evil.test'},
+      );
+
+      expect(response.statusCode, HttpStatus.forbidden);
+    });
+
+    test('blocks Origin: null on unsafe requests', () async {
+      final server = await serve([CsrfController()]);
+      addTearDown(server.close);
+
+      final response = await server.send(
+        'POST',
+        '/x',
+        headers: {'origin': 'null'},
+      );
+
+      expect(response.statusCode, HttpStatus.forbidden);
+    });
+
+    test('allows Origin matching Host behind TLS termination without port',
+        () async {
+      final server = await serve([CsrfController()]);
+      addTearDown(server.close);
+
+      final response = await server.send(
+        'POST',
+        '/x',
+        headers: {
+          'host': 'app.example.com',
+          'origin': 'https://app.example.com',
+        },
+      );
+
+      expect(response.statusCode, HttpStatus.ok);
+    });
+
+    test('rejects duplicate Origin or Sec-Fetch-Site headers with 403, not 500',
+        () async {
+      final server = await serve([
+        LoggerController(printLogs: false),
+        CorsOriginController(allowedOrigins: {'https://app.example.com'}),
+        CsrfController(trustedOrigins: {'https://app.example.com'}),
+      ]);
+      addTearDown(server.close);
+
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+
+      final req = await client.openUrl('POST', server.uri('/x'));
+      req.headers
+        ..add('origin', 'https://app.example.com')
+        ..add('origin', 'https://evil.test')
+        ..add('user-agent', 'bot-1')
+        ..add('user-agent', 'bot-2');
+      final res = await req.close();
+      await res.drain<void>();
+
+      expect(res.statusCode, HttpStatus.forbidden);
+    });
+
+    test('blocks missing origin headers when allowMissingOrigin is false',
+        () async {
+      final server = await serve([CsrfController(allowMissingOrigin: false)]);
+      addTearDown(server.close);
+
+      final response = await server.send('POST', '/x');
+
+      expect(response.statusCode, HttpStatus.forbidden);
+    });
+
+    test('allows non-browser requests without origin by default', () async {
+      final server = await serve([CsrfController()]);
+      addTearDown(server.close);
+
+      final response = await server.send('POST', '/x');
+
+      expect(response.statusCode, HttpStatus.ok);
+    });
+  });
+
+  group('SecurityHeadersController', () {
+    test('sets modern security headers and removes legacy XSS header',
+        () async {
+      final server = await serve([
+        const SecurityHeadersController(
+          contentSecurityPolicy: "default-src 'none'",
+          hstsMaxAge: Duration(days: 365),
+        ),
+      ]);
+      addTearDown(server.close);
+
+      final response = await server.get('/x');
+
+      expect(response.header('x-content-type-options'), 'nosniff');
+      expect(response.header('x-frame-options'), 'DENY');
+      expect(
+        response.header('referrer-policy'),
+        'strict-origin-when-cross-origin',
+      );
+      expect(response.header('cross-origin-opener-policy'), 'same-origin');
+      expect(response.header('content-security-policy'), "default-src 'none'");
+      expect(
+        response.header('strict-transport-security'),
+        'max-age=31536000; includeSubDomains',
+      );
+      expect(response.header('x-xss-protection'), isNull);
     });
   });
 
@@ -164,7 +387,8 @@ void main() {
       expect(logDirectory.existsSync(), isFalse);
     });
 
-    test('writes one request line per request', () async {
+    test('writes one request line per request and uses ISO date filenames',
+        () async {
       final root = Directory.systemTemp.createTempSync('lite_server_logs');
       addTearDown(() => root.deleteSync(recursive: true));
 
@@ -188,9 +412,14 @@ void main() {
       );
       addTearDown(server.close);
 
-      await server.get('/x');
+      await server.get('/x?secret=token123');
       await server.get('/x');
       await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      expect(
+        RegExp(r'^\d{4}-\d{2}-\d{2}\.log$').hasMatch(controller.logger.fileName),
+        isTrue,
+      );
 
       final lines = controller.logger.logFileRequests
           .readAsLinesSync()
@@ -198,6 +427,46 @@ void main() {
 
       expect(lines, hasLength(2));
       expect(lines.first, contains('GET'));
+      expect(lines.first, isNot(contains('token123')));
+    });
+
+    test('sanitizes control chars and ANSI sequences in onLog and skips health',
+        () async {
+      final captured = <String>[];
+
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.get(
+              path: '/health',
+              handler: (request, payload) => request.response.ok(body: 'ok'),
+            ),
+            HttpRoute.get(
+              path: '/boom',
+              handler: (request, payload) =>
+                  throw StateError('err\x1b[31mred\nforged'),
+            ),
+          ],
+        ),
+        controllers: [
+          LoggerController(
+            printLogs: false,
+            skipPaths: const {'/health'},
+            onLog: (line, {required isError}) => captured.add(line),
+          ),
+        ],
+      );
+      addTearDown(server.close);
+
+      await server.get('/health');
+      await server.get('/boom');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      expect(captured.any((l) => l.contains('/health')), isFalse);
+      final errorLine = captured.firstWhere((l) => l.contains('errred'));
+      expect(errorLine, isNot(contains('\x1b')));
+      expect(errorLine, isNot(contains('\n')));
+      expect(errorLine, contains('forged'));
     });
 
     test('two loggers keep separate files', () async {
