@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   error (`400`, `404`, `405`, `413`, `414`, `500`, `503`) and any thrown
   `HttpError` in one place without leaking internal `500` exception messages.
 
+### Refactored
+
+- Split controllers (`cors`, `csrf`, `logger`, `security_headers`) and
+  `HttpStaticRoute` into focused part files; simplified `LiteServer` dispatch/error
+  handling, `HttpField` parsers, and `DocsController` response helper.
+
 ## [0.6.0] - 2026-12-11
 
 ### Breaking Changes
