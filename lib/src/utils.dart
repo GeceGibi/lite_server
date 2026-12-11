@@ -272,10 +272,26 @@ abstract final class _HttpUtils {
     return value.isNotEmpty && InternetAddress.tryParse(value) != null;
   }
 
+  static String _formatHost(String host) {
+    final lower = host.toLowerCase();
+    return lower.contains(':') ? '[$lower]' : lower;
+  }
+
   /// Extracts normalized `scheme://host[:port]` authority from a URL string.
-  static String? originOf(String url) {
+  ///
+  /// When [strict] is `true` (for HTTP `Origin` headers), rejects values
+  /// containing userinfo, path, query, or fragment components (RFC 6454).
+  static String? originOf(String url, {bool strict = false}) {
     final uri = Uri.tryParse(url);
     if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      return null;
+    }
+
+    if (strict &&
+        (uri.userInfo.isNotEmpty ||
+            uri.path.isNotEmpty ||
+            uri.hasQuery ||
+            uri.hasFragment)) {
       return null;
     }
 
@@ -284,12 +300,11 @@ abstract final class _HttpUtils {
       return null;
     }
 
+    final host = _formatHost(uri.host);
     final isDefaultPort = (scheme == 'http' && uri.port == 80) ||
         (scheme == 'https' && uri.port == 443);
 
-    return isDefaultPort
-        ? '$scheme://${uri.host.toLowerCase()}'
-        : '$scheme://${uri.host.toLowerCase()}:${uri.port}';
+    return isDefaultPort ? '$scheme://$host' : '$scheme://$host:${uri.port}';
   }
 
   /// Returns `true` when [origin] matches the request's `Host` header.
@@ -303,6 +318,10 @@ abstract final class _HttpUtils {
         singleHeader(request.headers, HttpHeaders.hostHeader)?.toLowerCase();
     if (parsed == null ||
         parsed.host.isEmpty ||
+        parsed.userInfo.isNotEmpty ||
+        parsed.path.isNotEmpty ||
+        parsed.hasQuery ||
+        parsed.hasFragment ||
         rawHost == null ||
         rawHost.isEmpty) {
       return false;
@@ -313,7 +332,7 @@ abstract final class _HttpUtils {
       return false;
     }
 
-    final host = parsed.host.toLowerCase();
+    final host = _formatHost(parsed.host);
     final isDefaultPort = (scheme == 'http' && parsed.port == 80) ||
         (scheme == 'https' && parsed.port == 443);
     final expectedAuthority = isDefaultPort ? host : '$host:${parsed.port}';

@@ -186,6 +186,7 @@ class DocsController extends HttpController {
   final String cdnUrl;
 
   static const _htmlEscape = HtmlEscape(HtmlEscapeMode.attribute);
+  static final _slashes = RegExp('/+');
 
   Uint8List? _cachedSpec;
   Uint8List? _cachedHtml;
@@ -197,10 +198,14 @@ class DocsController extends HttpController {
     if (trimmed.isEmpty || trimmed == '/') {
       return '/docs';
     }
-    final withLeading = trimmed.startsWith('/') ? trimmed : '/$trimmed';
-    return withLeading.endsWith('/')
-        ? withLeading.substring(0, withLeading.length - 1)
-        : withLeading;
+    final collapsed = (trimmed.startsWith('/') ? trimmed : '/$trimmed')
+        .replaceAll(_slashes, '/');
+    if (collapsed == '/') {
+      return '/docs';
+    }
+    return collapsed.endsWith('/')
+        ? collapsed.substring(0, collapsed.length - 1)
+        : collapsed;
   }
 
   /// Clears cached spec/HTML if routes were rebuilt at runtime.
@@ -229,10 +234,12 @@ class DocsController extends HttpController {
   }
 
   static String _normalizeRequestPath(String value) {
-    if (value.length > 1 && value.endsWith('/')) {
-      return value.substring(0, value.length - 1);
+    final collapsed =
+        (value.startsWith('/') ? value : '/$value').replaceAll(_slashes, '/');
+    if (collapsed.length > 1 && collapsed.endsWith('/')) {
+      return collapsed.substring(0, collapsed.length - 1);
     }
-    return value;
+    return collapsed;
   }
 
   Future<HttpControllerBehavior> _serveSpec(HttpRequest request) {

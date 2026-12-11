@@ -5,6 +5,32 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.2] - 2026-12-11
+
+### Added
+
+- `HttpRoute.at(path, {controllers})` (`HttpRouteGroup`) for building
+  multi-method routes and nested groups via Dart cascades (`..get`, `..post`,
+  `..route`, `..typedGet`, `..typed`, `..group`, `..add`, `..addAll`) while
+  keeping `required path` compile-time safety on `HttpRoute` constructors.
+- Public `HttpRouteHandler` and `HttpTypedRouteHandler<S>` typedefs.
+
+### Fixed
+
+- Fixed IPv6 host bracket formatting in `Origin`/`Host` matching so IPv6
+  origins (`http://[::1]:8080`) work accurately in `CorsOriginController` and
+  `CsrfController`.
+- Enforced strict RFC 6454 `Origin` parsing (rejecting userinfo, path, query,
+  and fragment components) in `CorsOriginController` and `CsrfController`.
+- `HttpStaticRoute` now evaluates multiple `If-None-Match` headers per RFC 9110
+  instead of falling back to `If-Modified-Since`.
+- `LoggerController.skipPaths` now normalizes trailing/duplicate slashes,
+  matching `RateLimitController` and `JsonContentTypeController`.
+- `RateLimitController` now rejects sub-millisecond `window` values (`< 1ms`)
+  at construction time instead of silently failing to rate limit.
+- `DocsController` now collapses repeated slashes when matching its base and
+  spec paths.
+
 ## [0.7.1] - 2026-12-11
 
 ### Added

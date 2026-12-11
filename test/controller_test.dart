@@ -192,6 +192,32 @@ void main() {
       expect(bad.header('access-control-allow-origin'), isNull);
     });
 
+    test('rejects Origin headers with userinfo/path and handles IPv6 origins',
+        () async {
+      final server = await serve([
+        CorsOriginController(
+          allowedOrigins: const {
+            'https://app.example.com',
+            'http://[::1]:8080',
+          },
+          allowCredentials: true,
+        ),
+      ]);
+      addTearDown(server.close);
+
+      final malformed = await server.get(
+        '/x',
+        headers: {'origin': 'https://user@app.example.com/evil'},
+      );
+      expect(malformed.header('access-control-allow-origin'), isNull);
+
+      final ipv6 = await server.get(
+        '/x',
+        headers: {'origin': 'http://[::1]:8080'},
+      );
+      expect(ipv6.header('access-control-allow-origin'), 'http://[::1]:8080');
+    });
+
     test('refuses a method outside allowedMethods with an Allow header',
         () async {
       final server = await serve([
@@ -296,6 +322,32 @@ void main() {
         },
       );
       expect(blocked.statusCode, HttpStatus.forbidden);
+    });
+
+    test('matches IPv6 Host/Origin and blocks Origin with userinfo or path',
+        () async {
+      final server = await serve([CsrfController()]);
+      addTearDown(server.close);
+
+      final ipv6Ok = await server.send(
+        'POST',
+        '/x',
+        headers: {
+          'host': '[::1]:8080',
+          'origin': 'http://[::1]:8080',
+        },
+      );
+      expect(ipv6Ok.statusCode, HttpStatus.ok);
+
+      final malformedOrigin = await server.send(
+        'POST',
+        '/x',
+        headers: {
+          'host': 'app.example.com',
+          'origin': 'https://user@app.example.com/evil',
+        },
+      );
+      expect(malformedOrigin.statusCode, HttpStatus.forbidden);
     });
 
     test('blocks mismatched Origin when Sec-Fetch-Site is absent', () async {
@@ -569,6 +621,14 @@ void main() {
       // Resets after window elapses
       await Future<void>.delayed(const Duration(milliseconds: 300));
       expect((await server.get('/api')).statusCode, HttpStatus.ok);
+
+      expect(
+        () => RateLimitController(
+          maxRequests: 1,
+          window: const Duration(microseconds: 500),
+        ),
+        throwsArgumentError,
+      );
     });
   });
 
@@ -701,6 +761,7 @@ void main() {
       addTearDown(server.close);
 
       await server.get('/health');
+      await server.get('/health/');
       await server.get('/boom');
       await Future<void>.delayed(const Duration(milliseconds: 100));
 

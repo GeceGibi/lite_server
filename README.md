@@ -6,7 +6,7 @@ Lightweight, hardened `HttpServer` wrapper for Dart with method-aware routing, n
 
 ```yaml
 dependencies:
-  lite_server: ^0.7.1
+  lite_server: ^0.7.2
 ```
 
 ## Request Pipeline
@@ -138,7 +138,7 @@ Future<void> _serve(LiteServer app) async {
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `routes` | `const []` | Route tree (`HttpRoute`, `HttpRoute.group`, `HttpStaticRoute`) |
+| `routes` | `const []` | Route tree (`HttpRoute`, `HttpRoute.group`, `HttpRoute.at`, `HttpStaticRoute`) |
 | `maxRequestSize` | `10MB` | Global body ceiling enforced on `Content-Length` and stream reads (`413`) |
 | `maxUriLength` | `8KB` | Max URI length before routing (`414`) |
 | `maxConcurrentRequests` | `null` | Per-isolate active request cap; excess receives `503` |
@@ -156,8 +156,20 @@ Future<void> _serve(LiteServer app) async {
 
 - Constructors: `HttpRoute`, `HttpRoute.group`, `.get`, `.post`, `.put`, `.patch`, `.delete`, `.head`, `.options`, `.all`.
 - Typed schema shorthands: `HttpRoute.typed`, `.typedGet`, `.typedPost`, `.typedPut`, `.typedPatch`, `.typedDelete`.
+- Fluent cascade groups: `HttpRoute.at(path, {controllers})` (`HttpRouteGroup`) attaches multiple methods and nested `..group(...)` trees directly with Dart cascades without repeating `path`:
+  ```dart
+  HttpRoute.at('/services', controllers: [adminAuth, csrf, jsonOnly])
+    ..get(_list)
+    ..typedPost(CreateServiceSchema.new, _create)
+    ..group('<id>', (r) => r
+      ..typedGet(ServiceIdSchema.new, _get)
+      ..typed(const {'PUT', 'PATCH'}, ServiceIdSchema.new, _update)
+      ..typedDelete(ServiceIdSchema.new, _delete)
+      ..post(_start, path: 'start'),
+    )
+  ```
 - Per-route overrides: `maxRequestSize` and `requestTimeout` (use `HttpRoute.noTimeout` for SSE / long streams).
-- Top-level paths start with `/`; nested child paths do not (`path: ''` acts as an index route inside `HttpRoute.group`). Trailing slashes are normalized.
+- Top-level paths start with `/`; nested child paths do not (`path: ''` inside `HttpRoute.group` for index routes). Trailing slashes are normalized.
 - `HEAD` requests automatically fall back to matching `GET` routes when no explicit `HEAD` route is registered.
 - Placeholders (`<id>`) match one segment, percent-decode into `payload.parameter('id')`, and are inherited by nested routes (`/user/<id>/detail`).
 - `controllers` are inherited by all nested routes; `schema` applies only to the route it is attached to.

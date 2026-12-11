@@ -91,8 +91,9 @@ class CorsOriginController extends HttpController {
       throw const HttpError.methodNotAllowed();
     }
 
-    final normalizedOrigin =
-        origin != null && origin != 'null' ? _HttpUtils.originOf(origin) : null;
+    final normalizedOrigin = origin != null && origin != 'null'
+        ? _HttpUtils.originOf(origin, strict: true)
+        : null;
     final isAllowedOrigin = normalizedOrigin != null &&
         (_allowsAnyOrigin ||
             _normalizedOrigins.contains(normalizedOrigin) ||

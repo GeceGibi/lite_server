@@ -31,8 +31,8 @@ class RateLimitController extends HttpController {
     if (maxRequests <= 0) {
       throw RangeError.value(maxRequests, 'maxRequests', 'must be > 0');
     }
-    if (window <= Duration.zero) {
-      throw ArgumentError.value(window, 'window', 'must be > 0');
+    if (window.inMilliseconds <= 0) {
+      throw ArgumentError.value(window, 'window', 'must be >= 1ms');
     }
     if (maxEntries <= 0) {
       throw RangeError.value(maxEntries, 'maxEntries', 'must be > 0');

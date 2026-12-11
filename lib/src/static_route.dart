@@ -199,14 +199,16 @@ class HttpStaticRoute extends HttpRoute {
     );
 
     final etag = 'W/"${stat.size}-${lastModified.millisecondsSinceEpoch}"';
-    final ifNoneMatch =
-        _HttpUtils.singleHeader(request.headers, HttpHeaders.ifNoneMatchHeader);
+    final ifNoneMatchValues = request.headers[HttpHeaders.ifNoneMatchHeader];
 
-    if (ifNoneMatch != null) {
-      if (ifNoneMatch.split(',').any((tag) {
-        final trimmed = tag.trim();
-        return trimmed == '*' || trimmed == etag;
-      })) {
+    if (ifNoneMatchValues != null && ifNoneMatchValues.isNotEmpty) {
+      final matches = ifNoneMatchValues.any(
+        (header) => header.split(',').any((tag) {
+          final trimmed = tag.trim();
+          return trimmed == '*' || trimmed == etag;
+        }),
+      );
+      if (matches) {
         await _sendNotModified(request, etag, cacheControl);
         return;
       }

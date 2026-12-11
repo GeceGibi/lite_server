@@ -1,5 +1,16 @@
 part of 'lite_server.dart';
 
+typedef HttpRouteHandler = FutureOr<void> Function(
+  HttpRequest request,
+  HttpRoutePayload payload,
+);
+
+typedef HttpTypedRouteHandler<S extends HttpSchema> = FutureOr<void> Function(
+  HttpRequest request,
+  HttpRoutePayload payload,
+  S input,
+);
+
 class HttpRoute {
   const HttpRoute({
     required this.path,
@@ -15,8 +26,8 @@ class HttpRoute {
   /// Groups nested [routes] under a shared [path] and optional [controllers]
   /// without attaching a handler to the prefix itself.
   ///
-  /// Nested child routes may use `path: ''` as an index route to register
-  /// multiple methods directly on the group's path.
+  /// Nested child routes may pass `path: ''` (or use [HttpRoute.at] cascades)
+  /// to register multiple methods directly on the group's path.
   const HttpRoute.group({
     required this.path,
     required List<HttpRoute> this.routes,
@@ -119,17 +130,22 @@ class HttpRoute {
   /// (e.g. SSE or long-running streams).
   static const Duration noTimeout = Duration.zero;
 
+  /// Creates a fluent [HttpRouteGroup] at [path] for registering child routes
+  /// and same-path methods via Dart cascades (`..get`, `..typedPost`,
+  /// `..group`, etc.).
+  static HttpRouteGroup at(
+    String path, {
+    List<HttpController>? controllers,
+  }) =>
+      HttpRouteGroup(path, controllers: controllers);
+
   /// Defines a route whose handler receives the validated [HttpSchema] [S]
   /// directly without an explicit `payload.schema<S>()` call.
   static HttpRoute typed<S extends HttpSchema>({
     required String path,
     required Set<String> methods,
     required HttpSchemaFactory<S> schema,
-    required FutureOr<void> Function(
-      HttpRequest request,
-      HttpRoutePayload payload,
-      S input,
-    ) handler,
+    required HttpTypedRouteHandler<S> handler,
     List<HttpController>? controllers,
     List<HttpRoute>? routes,
     int? maxRequestSize,
@@ -151,11 +167,7 @@ class HttpRoute {
   static HttpRoute typedGet<S extends HttpSchema>({
     required String path,
     required HttpSchemaFactory<S> schema,
-    required FutureOr<void> Function(
-      HttpRequest request,
-      HttpRoutePayload payload,
-      S input,
-    ) handler,
+    required HttpTypedRouteHandler<S> handler,
     List<HttpController>? controllers,
     List<HttpRoute>? routes,
     int? maxRequestSize,
@@ -175,11 +187,7 @@ class HttpRoute {
   static HttpRoute typedPost<S extends HttpSchema>({
     required String path,
     required HttpSchemaFactory<S> schema,
-    required FutureOr<void> Function(
-      HttpRequest request,
-      HttpRoutePayload payload,
-      S input,
-    ) handler,
+    required HttpTypedRouteHandler<S> handler,
     List<HttpController>? controllers,
     List<HttpRoute>? routes,
     int? maxRequestSize,
@@ -199,11 +207,7 @@ class HttpRoute {
   static HttpRoute typedPut<S extends HttpSchema>({
     required String path,
     required HttpSchemaFactory<S> schema,
-    required FutureOr<void> Function(
-      HttpRequest request,
-      HttpRoutePayload payload,
-      S input,
-    ) handler,
+    required HttpTypedRouteHandler<S> handler,
     List<HttpController>? controllers,
     List<HttpRoute>? routes,
     int? maxRequestSize,
@@ -223,11 +227,7 @@ class HttpRoute {
   static HttpRoute typedPatch<S extends HttpSchema>({
     required String path,
     required HttpSchemaFactory<S> schema,
-    required FutureOr<void> Function(
-      HttpRequest request,
-      HttpRoutePayload payload,
-      S input,
-    ) handler,
+    required HttpTypedRouteHandler<S> handler,
     List<HttpController>? controllers,
     List<HttpRoute>? routes,
     int? maxRequestSize,
@@ -247,11 +247,7 @@ class HttpRoute {
   static HttpRoute typedDelete<S extends HttpSchema>({
     required String path,
     required HttpSchemaFactory<S> schema,
-    required FutureOr<void> Function(
-      HttpRequest request,
-      HttpRoutePayload payload,
-      S input,
-    ) handler,
+    required HttpTypedRouteHandler<S> handler,
     List<HttpController>? controllers,
     List<HttpRoute>? routes,
     int? maxRequestSize,
@@ -276,8 +272,7 @@ class HttpRoute {
   /// Methods this route answers. Matching is case insensitive.
   final Set<String> methods;
 
-  final FutureOr<void> Function(HttpRequest request, HttpRoutePayload payload)?
-      handler;
+  final HttpRouteHandler? handler;
 
   /// Optional per-request schema factory validated before [handler] runs.
   /// When `null`, incoming payloads are accepted without schema enforcement.
@@ -297,4 +292,332 @@ class HttpRoute {
   /// Optional per-route timeout overriding [LiteServer.requestTimeout].
   /// Pass [HttpRoute.noTimeout] (`Duration.zero`) to disable timeout (SSE).
   final Duration? requestTimeout;
+}
+
+/// Fluent [HttpRoute] group populated via Dart cascades (`..get`,
+/// `..typedPost`, `..group`, etc.).
+///
+/// Because [HttpRouteGroup] extends [HttpRoute], it plugs directly into
+/// `LiteServer(routes: [...])` or any nested `routes:` list.
+///
+/// ```dart
+/// HttpRoute.at('/services', controllers: [adminAuth, csrf, jsonOnly])
+///   ..get(_list)
+///   ..typedPost(CreateServiceSchema.new, _create)
+///   ..group('<id>', (r) => r
+///     ..typedGet(ServiceIdPathSchema.new, _get)
+///     ..typed(const {'PUT', 'PATCH'}, ServiceIdPathSchema.new, _update)
+///     ..typedDelete(ServiceDeleteQuerySchema.new, _delete)
+///     ..post(_start, path: 'start'),
+///   )
+/// ```
+class HttpRouteGroup extends HttpRoute {
+  HttpRouteGroup(
+    String path, {
+    List<HttpController>? controllers,
+  }) : this._(path, <HttpRoute>[], controllers: controllers);
+
+  HttpRouteGroup._(
+    String path,
+    this._children, {
+    super.controllers,
+  }) : super.group(path: path, routes: _children);
+
+  final List<HttpRoute> _children;
+
+  /// Appends a pre-built [HttpRoute] (including [HttpStaticRoute] or another
+  /// [HttpRouteGroup]) under this group.
+  void add(HttpRoute route) => _children.add(route);
+
+  /// Appends multiple pre-built [routes] under this group.
+  void addAll(Iterable<HttpRoute> routes) => _children.addAll(routes);
+
+  /// Registers a nested [HttpRouteGroup] at relative [path].
+  void group(
+    String path,
+    void Function(HttpRouteGroup group) build, {
+    List<HttpController>? controllers,
+  }) {
+    final child = HttpRouteGroup(path, controllers: controllers);
+    build(child);
+    _children.add(child);
+  }
+
+  void route(
+    Set<String> methods,
+    HttpRouteHandler handler, {
+    String path = '',
+    HttpSchemaFactory<HttpSchema>? schema,
+    List<HttpController>? controllers,
+    int? maxRequestSize,
+    Duration? requestTimeout,
+  }) {
+    _children.add(
+      HttpRoute(
+        path: path,
+        methods: methods,
+        handler: handler,
+        schema: schema,
+        controllers: controllers,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
+      ),
+    );
+  }
+
+  void get(
+    HttpRouteHandler handler, {
+    String path = '',
+    HttpSchemaFactory<HttpSchema>? schema,
+    List<HttpController>? controllers,
+    int? maxRequestSize,
+    Duration? requestTimeout,
+  }) =>
+      route(
+        const {'GET'},
+        handler,
+        path: path,
+        schema: schema,
+        controllers: controllers,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
+      );
+
+  void post(
+    HttpRouteHandler handler, {
+    String path = '',
+    HttpSchemaFactory<HttpSchema>? schema,
+    List<HttpController>? controllers,
+    int? maxRequestSize,
+    Duration? requestTimeout,
+  }) =>
+      route(
+        const {'POST'},
+        handler,
+        path: path,
+        schema: schema,
+        controllers: controllers,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
+      );
+
+  void put(
+    HttpRouteHandler handler, {
+    String path = '',
+    HttpSchemaFactory<HttpSchema>? schema,
+    List<HttpController>? controllers,
+    int? maxRequestSize,
+    Duration? requestTimeout,
+  }) =>
+      route(
+        const {'PUT'},
+        handler,
+        path: path,
+        schema: schema,
+        controllers: controllers,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
+      );
+
+  void patch(
+    HttpRouteHandler handler, {
+    String path = '',
+    HttpSchemaFactory<HttpSchema>? schema,
+    List<HttpController>? controllers,
+    int? maxRequestSize,
+    Duration? requestTimeout,
+  }) =>
+      route(
+        const {'PATCH'},
+        handler,
+        path: path,
+        schema: schema,
+        controllers: controllers,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
+      );
+
+  void delete(
+    HttpRouteHandler handler, {
+    String path = '',
+    HttpSchemaFactory<HttpSchema>? schema,
+    List<HttpController>? controllers,
+    int? maxRequestSize,
+    Duration? requestTimeout,
+  }) =>
+      route(
+        const {'DELETE'},
+        handler,
+        path: path,
+        schema: schema,
+        controllers: controllers,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
+      );
+
+  void head(
+    HttpRouteHandler handler, {
+    String path = '',
+    HttpSchemaFactory<HttpSchema>? schema,
+    List<HttpController>? controllers,
+    int? maxRequestSize,
+    Duration? requestTimeout,
+  }) =>
+      route(
+        const {'HEAD'},
+        handler,
+        path: path,
+        schema: schema,
+        controllers: controllers,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
+      );
+
+  void options(
+    HttpRouteHandler handler, {
+    String path = '',
+    HttpSchemaFactory<HttpSchema>? schema,
+    List<HttpController>? controllers,
+    int? maxRequestSize,
+    Duration? requestTimeout,
+  }) =>
+      route(
+        const {'OPTIONS'},
+        handler,
+        path: path,
+        schema: schema,
+        controllers: controllers,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
+      );
+
+  void all(
+    HttpRouteHandler handler, {
+    String path = '',
+    HttpSchemaFactory<HttpSchema>? schema,
+    List<HttpController>? controllers,
+    int? maxRequestSize,
+    Duration? requestTimeout,
+  }) =>
+      route(
+        const {'POST', 'GET', 'OPTIONS', 'HEAD', 'PATCH', 'DELETE', 'PUT'},
+        handler,
+        path: path,
+        schema: schema,
+        controllers: controllers,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
+      );
+
+  void typed<S extends HttpSchema>(
+    Set<String> methods,
+    HttpSchemaFactory<S> schema,
+    HttpTypedRouteHandler<S> handler, {
+    String path = '',
+    List<HttpController>? controllers,
+    int? maxRequestSize,
+    Duration? requestTimeout,
+  }) {
+    _children.add(
+      HttpRoute.typed<S>(
+        path: path,
+        methods: methods,
+        schema: schema,
+        handler: handler,
+        controllers: controllers,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
+      ),
+    );
+  }
+
+  void typedGet<S extends HttpSchema>(
+    HttpSchemaFactory<S> schema,
+    HttpTypedRouteHandler<S> handler, {
+    String path = '',
+    List<HttpController>? controllers,
+    int? maxRequestSize,
+    Duration? requestTimeout,
+  }) =>
+      typed<S>(
+        const {'GET'},
+        schema,
+        handler,
+        path: path,
+        controllers: controllers,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
+      );
+
+  void typedPost<S extends HttpSchema>(
+    HttpSchemaFactory<S> schema,
+    HttpTypedRouteHandler<S> handler, {
+    String path = '',
+    List<HttpController>? controllers,
+    int? maxRequestSize,
+    Duration? requestTimeout,
+  }) =>
+      typed<S>(
+        const {'POST'},
+        schema,
+        handler,
+        path: path,
+        controllers: controllers,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
+      );
+
+  void typedPut<S extends HttpSchema>(
+    HttpSchemaFactory<S> schema,
+    HttpTypedRouteHandler<S> handler, {
+    String path = '',
+    List<HttpController>? controllers,
+    int? maxRequestSize,
+    Duration? requestTimeout,
+  }) =>
+      typed<S>(
+        const {'PUT'},
+        schema,
+        handler,
+        path: path,
+        controllers: controllers,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
+      );
+
+  void typedPatch<S extends HttpSchema>(
+    HttpSchemaFactory<S> schema,
+    HttpTypedRouteHandler<S> handler, {
+    String path = '',
+    List<HttpController>? controllers,
+    int? maxRequestSize,
+    Duration? requestTimeout,
+  }) =>
+      typed<S>(
+        const {'PATCH'},
+        schema,
+        handler,
+        path: path,
+        controllers: controllers,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
+      );
+
+  void typedDelete<S extends HttpSchema>(
+    HttpSchemaFactory<S> schema,
+    HttpTypedRouteHandler<S> handler, {
+    String path = '',
+    List<HttpController>? controllers,
+    int? maxRequestSize,
+    Duration? requestTimeout,
+  }) =>
+      typed<S>(
+        const {'DELETE'},
+        schema,
+        handler,
+        path: path,
+        controllers: controllers,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
+      );
 }

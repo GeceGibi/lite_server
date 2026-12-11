@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:lite_server/lite_server.dart';
@@ -84,8 +85,7 @@ void main() {
       expect(server.routeMap['/v1/items'], hasLength(2));
     });
 
-    test('supports index routes (path: empty) inside HttpRoute.group',
-        () async {
+    test('supports index routes (path: "") inside HttpRoute.group', () async {
       final server = await TestServer.start(
         LiteServer(
           routes: [
@@ -128,6 +128,219 @@ void main() {
       expect(
         (await server.get('/users/9/detail')).json,
         {'op': 'detail', 'id': '9'},
+      );
+    });
+
+    test('builds nested fluent routes and typed handlers with HttpRoute.at',
+        () async {
+      const tagParent = _TagController('parent', 'yes');
+      const tagChild = _TagController('child', 'yes');
+
+      final app = LiteServer(
+        routes: [
+          HttpRoute.at('/')
+            ..get((req, _) => req.response.json({'root': true}))
+            ..get(
+              (req, _) => req.response.json({'health': true}),
+              path: 'health',
+            ),
+          HttpRoute.at('/services', controllers: [tagParent])
+            ..get(
+              (req, payload) => req.response.json({
+                'op': 'list',
+                'parent': payload.extra<String>('parent'),
+              }),
+            )
+            ..typedPost(
+              _CreateItemSchema.new,
+              (req, _, input) => req.response.json({
+                'op': 'create',
+                'name': input.name.value,
+              }),
+            )
+            ..group(
+              '<id>',
+              controllers: [tagChild],
+              (r) => r
+                ..typedGet(
+                  _ItemIdSchema.new,
+                  (req, payload, input) => req.response.json({
+                    'op': 'get',
+                    'id': input.id.value,
+                    'parent': payload.extra<String>('parent'),
+                    'child': payload.extra<String>('child'),
+                  }),
+                )
+                ..typed(
+                  const {'PUT', 'PATCH'},
+                  _ItemIdSchema.new,
+                  (req, _, input) => req.response.json({
+                    'op': req.method,
+                    'id': input.id.value,
+                  }),
+                )
+                ..typedDelete(
+                  _ItemIdSchema.new,
+                  (req, _, input) => req.response.json({
+                    'op': 'delete',
+                    'id': input.id.value,
+                  }),
+                )
+                ..post(
+                  (req, payload) => req.response.json({
+                    'op': 'start',
+                    'id': payload.parameter('id'),
+                  }),
+                  path: 'start',
+                ),
+            )
+            ..add(
+              HttpRoute.get(
+                path: 'extra',
+                handler: (req, _) => req.response.json({'extra': true}),
+              ),
+            )
+            ..addAll([
+              HttpRoute.get(
+                path: 'more',
+                handler: (req, _) => req.response.json({'more': true}),
+              ),
+            ]),
+        ],
+      );
+
+      expect(
+        app.registeredPaths,
+        containsAll([
+          '/',
+          '/health',
+          '/services',
+          '/services/<id>',
+          '/services/<id>/start',
+          '/services/extra',
+          '/services/more',
+        ]),
+      );
+      expect(
+        app.routesInfo.any(
+          (info) =>
+              info.path == '/services/<id>' &&
+              info.methods.contains('PUT') &&
+              info.methods.contains('PATCH') &&
+              info.schema is _ItemIdSchema,
+        ),
+        isTrue,
+      );
+
+      final server = await TestServer.start(app);
+      addTearDown(server.close);
+
+      expect((await server.get('/')).json, {'root': true});
+      expect((await server.get('/health')).json, {'health': true});
+      expect(
+        (await server.get('/services')).json,
+        {'op': 'list', 'parent': 'yes'},
+      );
+      expect(
+        (await server.send(
+          'POST',
+          '/services',
+          body: jsonEncode({'name': 'worker'}),
+          headers: {'content-type': 'application/json'},
+        ))
+            .json,
+        {'op': 'create', 'name': 'worker'},
+      );
+      expect(
+        (await server.get('/services/42')).json,
+        {'op': 'get', 'id': 42, 'parent': 'yes', 'child': 'yes'},
+      );
+      expect(
+        (await server.send('PUT', '/services/42')).json,
+        {'op': 'PUT', 'id': 42},
+      );
+      expect(
+        (await server.send('PATCH', '/services/42')).json,
+        {'op': 'PATCH', 'id': 42},
+      );
+      expect(
+        (await server.send('DELETE', '/services/42')).json,
+        {'op': 'delete', 'id': 42},
+      );
+      expect(
+        (await server.send('POST', '/services/42/start')).json,
+        {'op': 'start', 'id': '42'},
+      );
+      expect((await server.get('/services/extra')).json, {'extra': true});
+      expect((await server.get('/services/more')).json, {'more': true});
+      expect(
+        (await server.get('/services/not-an-int')).statusCode,
+        HttpStatus.badRequest,
+      );
+    });
+
+    test('plugs HttpRoute.at directly inside HttpRoute.group', () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.group(
+              path: '/api',
+              routes: [
+                HttpRoute.at('items/<id>')
+                  ..typedGet(
+                    _ItemIdSchema.new,
+                    (req, _, input) =>
+                        req.response.json({'id': input.id.value}),
+                  )
+                  ..typedDelete(
+                    _ItemIdSchema.new,
+                    (req, _, input) =>
+                        req.response.json({'deleted': input.id.value}),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      expect((await server.get('/api/items/7')).json, {'id': 7});
+      expect(
+        (await server.send('DELETE', '/api/items/7')).json,
+        {'deleted': 7},
+      );
+    });
+
+    test('validates HttpRoute.at paths, duplicates, and schemas at startup',
+        () {
+      expect(
+        () => LiteServer(routes: [HttpRoute.at('missing-slash')..get(_noop)]),
+        throwsArgumentError,
+      );
+      expect(
+        () => LiteServer(
+          routes: [HttpRoute.at('/ok')..get(_noop, path: '/leading-slash')],
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => LiteServer(
+          routes: [
+            HttpRoute.at('/dup')
+              ..get(_noop)
+              ..get(_noop),
+          ],
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => LiteServer(
+          routes: [
+            HttpRoute.at('/wrong/<uid>')
+              ..typedGet(_ItemIdSchema.new, (req, _, input) {}),
+          ],
+        ),
+        throwsArgumentError,
       );
     });
 
@@ -324,3 +537,28 @@ void main() {
 }
 
 void _noop(HttpRequest request, HttpRoutePayload payload) {}
+
+class _ItemIdSchema extends HttpSchema {
+  final HttpField<int> id = HttpField.integer('id', source: FieldSource.path);
+
+  @override
+  List<HttpField<Object?>> get fields => [id];
+}
+
+class _CreateItemSchema extends HttpSchema {
+  final HttpField<String> name = HttpField.string('name', nonBlank: true);
+
+  @override
+  List<HttpField<Object?>> get fields => [name];
+}
+
+class _TagController extends HttpController {
+  const _TagController(this.key, this.value);
+
+  final String key;
+  final String value;
+
+  @override
+  HttpControllerBehavior onRequest(HttpRequest request) =>
+      HttpControllerBehavior.next(extra: {key: value});
+}

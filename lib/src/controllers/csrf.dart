@@ -108,7 +108,7 @@ class CsrfController extends HttpController {
   }
 
   bool _isTrustedOrigin(String origin) {
-    final normalized = _HttpUtils.originOf(origin);
+    final normalized = _HttpUtils.originOf(origin, strict: true);
     if (normalized == null) {
       return false;
     }

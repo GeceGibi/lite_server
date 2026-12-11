@@ -213,7 +213,10 @@ class LoggerController extends HttpController {
     this.includeQuery = false,
     this.skipPaths = const {},
     int? maxFileSize = LiteServerLogger.defaultMaxFileSize,
-  }) : logger = LiteServerLogger(path: path, maxFileSize: maxFileSize);
+  })  : logger = LiteServerLogger(path: path, maxFileSize: maxFileSize),
+        _normalizedSkipPaths = {
+          for (final p in skipPaths) _HttpUtils.normalizeRequestPath(p),
+        };
 
   final LiteServerLogger logger;
   final LogLevel level;
@@ -234,6 +237,8 @@ class LoggerController extends HttpController {
 
   /// Paths skipped for successful (`< 400`) responses, e.g. `{'/health'}`.
   final Set<String> skipPaths;
+
+  final Set<String> _normalizedSkipPaths;
 
   bool get _writesRequests =>
       level == LogLevel.requests || level == LogLevel.all;
@@ -261,7 +266,11 @@ class LoggerController extends HttpController {
         clock.stop();
 
         final statusCode = request.response.statusCode;
-        if (statusCode < 400 && skipPaths.contains(targetPath)) {
+        if (statusCode < 400 &&
+            _normalizedSkipPaths.isNotEmpty &&
+            _normalizedSkipPaths.contains(
+              _HttpUtils.normalizeRequestPath(targetPath),
+            )) {
           return;
         }
 
