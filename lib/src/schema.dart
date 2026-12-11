@@ -643,12 +643,27 @@ abstract class HttpSchema {
   /// Append messages to [errors] to fail the request with `400 Bad Request`.
   FutureOr<void> validate(List<String> errors) {}
 
+  HttpErrorHandler? _serverErrorHandler;
+
   /// Sends the validation failure response. Override in a custom [HttpSchema]
   /// subclass to customize status codes, structure, or localization.
   FutureOr<void> onValidationError(
     HttpRequest request,
     List<String> errors,
   ) {
+    final handler = _serverErrorHandler;
+    if (handler != null) {
+      return handler(
+        request,
+        HttpError(
+          HttpStatus.badRequest,
+          'Validation failed',
+          code: 'VALIDATION_ERROR',
+          details: useSchemaError ? errors : const [],
+        ),
+      );
+    }
+
     if (!useSchemaError) {
       return request.response.badRequest();
     }
@@ -785,7 +800,7 @@ abstract class HttpSchema {
 /// Thrown when a request fails [HttpSchema] validation (`400 Bad Request`).
 class HttpValidationException extends HttpBadRequestException {
   const HttpValidationException(this.errors, {this.schema})
-      : super('Validation failed');
+      : super('Validation failed', code: 'VALIDATION_ERROR', details: errors);
 
   final List<String> errors;
   final HttpSchema? schema;

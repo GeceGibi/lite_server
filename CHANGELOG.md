@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-11
+
+### Added
+
+- Unified `HttpError` base exception (`statusCode`, `message`, `code`,
+  `details`, `cause`) with convenience constructors (`.badRequest`,
+  `.unauthorized`, `.forbidden`, `.notFound`, `.conflict`, `.tooManyRequests`)
+  extended by `HttpBadRequestException`, `HttpValidationException`,
+  `HttpMultipartException`, and `HttpRequestTooLargeException`.
+- `LiteServer.errorHandler` (`HttpErrorHandler`) to format every framework
+  error (`400`, `404`, `405`, `413`, `414`, `500`, `503`) and any thrown
+  `HttpError` in one place without leaking internal `500` exception messages.
+
 ## [0.6.0] - 2026-12-11
 
 ### Breaking Changes

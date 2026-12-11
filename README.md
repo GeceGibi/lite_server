@@ -6,7 +6,7 @@ Lightweight, hardened `HttpServer` wrapper for Dart with method-aware routing, n
 
 ```yaml
 dependencies:
-  lite_server: ^0.6.0
+  lite_server: ^0.6.1
 ```
 
 ## Request Pipeline
@@ -143,8 +143,9 @@ Future<void> _serve(LiteServer app) async {
 | `maxUriLength` | `8KB` | Max URI length before routing (`414`) |
 | `maxConcurrentRequests` | `null` | Per-isolate active request cap; excess receives `503` |
 | `requestTimeout` | `30s` | Per-request timeout (`408`); `null` disables timeout (e.g. SSE) |
-| `onRouteNotFound` | `null` | Custom `404` handler |
-| `onError` | `null` | Async `HttpErrorCallback` for unhandled `500` errors |
+| `onRouteNotFound` | `null` | Custom `404` handler (overrides `errorHandler` for 404) |
+| `errorHandler` | `null` | Unified `HttpErrorHandler` (`(req, HttpError)`) for all framework errors (`400`/`404`/`405`/`413`/`414`/`500`/`503`) and thrown `HttpError`s |
+| `onError` | `null` | Async `HttpErrorCallback` for unhandled `500` errors (overrides `errorHandler` for 500) |
 
 - `listen(HttpServer, {controllers, onError, logStartup = true})` returns `StreamSubscription<HttpRequest>`.
 - Introspection: `registeredPaths`, `routesInfo`, `activeRequests`.
@@ -171,6 +172,35 @@ Optional per-route validation. Routes without `schema` accept any payload; route
   - `HttpSchemaMeta get meta` — OpenAPI metadata (`summary`, `description`, `tags`, `hidden`), separated so domain fields named `description`/`tags` never collide.
   - `FutureOr<void> validate(List<String> errors)` — cross-field validation hook run after field checks pass.
   - `FutureOr<void> onValidationError(HttpRequest, List<String>)` — override to customize error status/format.
+
+### Unified Error Handling (`errorHandler` & `HttpError`)
+
+Configure one `errorHandler` on `LiteServer` to format every framework error (`400`, `404`, `405`, `413`, `414`, `500`, `503`) and any `HttpError` thrown inside handlers into your own envelope:
+
+```dart
+final app = LiteServer(
+  errorHandler: (req, err) => req.response.json(
+    {
+      'ok': false,
+      'code': err.code,
+      'message': err.message,
+      if (err.details.isNotEmpty) 'details': err.details,
+    },
+    code: err.statusCode,
+  ),
+  routes: [
+    HttpRoute.get(
+      path: '/items/<id>',
+      handler: (req, payload) {
+        throw const HttpError.notFound('Item not found');
+      },
+    ),
+  ],
+);
+```
+
+- Built-in factories: `HttpError.badRequest`, `.unauthorized`, `.forbidden`, `.notFound`, `.conflict`, `.tooManyRequests`, or `HttpError(statusCode, message, code: ...)`.
+- Unhandled `500` exceptions log the real error/stack trace via `LoggerController.onError` while `errorHandler` receives a safe generic `'Internal server error'` message (`cause` holds the original error).
 
 ### `HttpStaticRoute`
 

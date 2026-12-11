@@ -167,11 +167,72 @@ class HttpRoutePayload {
   HttpSchema? get rawSchema => _schema;
 }
 
+/// Structured HTTP error carrying a [statusCode], [message], optional
+/// machine-readable [code], [details], and [cause].
+///
+/// Generated automatically by [LiteServer] for framework errors (`400`, `404`,
+/// `405`, `413`, `414`, `500`, `503`) and throwable from route handlers to
+/// short-circuit into [LiteServer.errorHandler].
+class HttpError implements Exception {
+  const HttpError(
+    this.statusCode,
+    this.message, {
+    this.code,
+    this.details = const [],
+    this.cause,
+  });
+
+  const HttpError.badRequest(
+    String message, {
+    String? code = 'BAD_REQUEST',
+    List<String> details = const [],
+  }) : this(HttpStatus.badRequest, message, code: code, details: details);
+
+  const HttpError.unauthorized([
+    String message = 'Unauthorized',
+    String? code = 'UNAUTHORIZED',
+  ]) : this(HttpStatus.unauthorized, message, code: code);
+
+  const HttpError.forbidden([
+    String message = 'Forbidden',
+    String? code = 'FORBIDDEN',
+  ]) : this(HttpStatus.forbidden, message, code: code);
+
+  const HttpError.notFound([
+    String message = 'Not found',
+    String? code = 'NOT_FOUND',
+  ]) : this(HttpStatus.notFound, message, code: code);
+
+  const HttpError.conflict(
+    String message, {
+    String? code = 'CONFLICT',
+  }) : this(HttpStatus.conflict, message, code: code);
+
+  const HttpError.tooManyRequests([
+    String message = 'Too many requests',
+    String? code = 'TOO_MANY_REQUESTS',
+  ]) : this(HttpStatus.tooManyRequests, message, code: code);
+
+  final int statusCode;
+  final String message;
+  final String? code;
+  final List<String> details;
+  final Object? cause;
+
+  @override
+  String toString() => 'HttpError($statusCode): $message';
+}
+
 /// Thrown when a request body grows past the configured ceiling.
 ///
 /// [LiteServer] turns this into a `413 Request Entity Too Large` response.
-class HttpRequestTooLargeException implements Exception {
-  const HttpRequestTooLargeException(this.limit);
+class HttpRequestTooLargeException extends HttpError {
+  const HttpRequestTooLargeException(this.limit)
+      : super(
+          HttpStatus.requestEntityTooLarge,
+          'Request too large',
+          code: 'PAYLOAD_TOO_LARGE',
+        );
 
   /// Maximum number of bytes that were allowed.
   final int limit;
@@ -183,10 +244,12 @@ class HttpRequestTooLargeException implements Exception {
 /// Thrown when a client sends a malformed request body or header.
 ///
 /// [LiteServer] turns this into a `400 Bad Request` response.
-class HttpBadRequestException implements Exception {
-  const HttpBadRequestException(this.message);
-
-  final String message;
+class HttpBadRequestException extends HttpError {
+  const HttpBadRequestException(
+    String message, {
+    super.code = 'BAD_REQUEST',
+    super.details = const [],
+  }) : super(HttpStatus.badRequest, message);
 
   @override
   String toString() => 'HttpBadRequestException: $message';
@@ -194,7 +257,8 @@ class HttpBadRequestException implements Exception {
 
 /// Thrown when a `multipart/*` body cannot be parsed.
 class HttpMultipartException extends HttpBadRequestException {
-  const HttpMultipartException(super.message);
+  const HttpMultipartException(super.message)
+      : super(code: 'INVALID_MULTIPART');
 
   @override
   String toString() => 'HttpMultipartException: $message';

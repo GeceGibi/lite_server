@@ -18,10 +18,18 @@ typedef HttpErrorCallback = FutureOr<void> Function(
   StackTrace stackTrace,
 );
 
+/// Unified HTTP error responder receiving every framework-generated error
+/// (`400`, `404`, `405`, `413`, `414`, `500`, `503`) and thrown [HttpError]s.
+typedef HttpErrorHandler = FutureOr<void> Function(
+  HttpRequest request,
+  HttpError error,
+);
+
 class LiteServer {
   LiteServer({
     this.routes = const [],
     this.onRouteNotFound,
+    this.errorHandler,
     this.onError,
     this.maxRequestSize = defaultMaxRequestSize,
     this.maxUriLength = defaultMaxUriLength,
@@ -59,6 +67,12 @@ class LiteServer {
 
   final List<HttpRoute> routes;
   final FutureOr<void> Function(HttpRequest request)? onRouteNotFound;
+
+  /// Unified responder formatting every framework error (`400`, `404`, `405`,
+  /// `413`, `414`, `500`, `503`) and any [HttpError] thrown from handlers into
+  /// a single application payload envelope.
+  final HttpErrorHandler? errorHandler;
+
   final HttpErrorCallback? onError;
 
   /// Maximum number of body bytes accepted per request. Enforced both from
@@ -325,10 +339,13 @@ class LiteServer {
   ]) async {
     final concurrencyCap = maxConcurrentRequests;
     if (concurrencyCap != null && _activeRequests >= concurrencyCap) {
-      await _respondQuietly(
+      await _respondError(
         request,
-        HttpStatus.serviceUnavailable,
-        'Server busy',
+        const HttpError(
+          HttpStatus.serviceUnavailable,
+          'Server busy',
+          code: 'SERVICE_UNAVAILABLE',
+        ),
         closeConnection: true,
       );
       return;
@@ -362,19 +379,23 @@ class LiteServer {
     try {
       final uri = request.uri;
       if (uri.path.length + uri.query.length > maxUriLength) {
-        request.response.persistentConnection = false;
-        await request.response.status(
-          HttpStatus.requestUriTooLong,
-          message: 'Request URI too long',
+        await _respondError(
+          request,
+          const HttpError(
+            HttpStatus.requestUriTooLong,
+            'Request URI too long',
+            code: 'URI_TOO_LONG',
+          ),
+          closeConnection: true,
         );
         return;
       }
 
       if (request.headers.contentLength > maxRequestSize) {
-        request.response.persistentConnection = false;
-        await request.response.status(
-          HttpStatus.requestEntityTooLarge,
-          message: 'Request too large',
+        await _respondError(
+          request,
+          HttpRequestTooLargeException(maxRequestSize),
+          closeConnection: true,
         );
         return;
       }
@@ -402,7 +423,15 @@ class LiteServer {
             resolution.allowedMethods.join(', '),
           );
 
-          await request.response.methodNotAllowed();
+          await _respondError(
+            request,
+            const HttpError(
+              HttpStatus.methodNotAllowed,
+              'Method not allowed',
+              code: 'METHOD_NOT_ALLOWED',
+            ),
+            emptyDefaultBody: true,
+          );
           return;
         }
 
@@ -411,7 +440,11 @@ class LiteServer {
           return;
         }
 
-        await request.response.notFound();
+        await _respondError(
+          request,
+          const HttpError.notFound(),
+          emptyDefaultBody: true,
+        );
         return;
       }
 
@@ -452,23 +485,22 @@ class LiteServer {
         return;
       }
 
-      if (error is HttpRequestTooLargeException) {
-        await _respondQuietly(
-          request,
-          HttpStatus.requestEntityTooLarge,
-          'Request too large',
-        );
-        return;
-      }
-
       if (error is HttpValidationException) {
         final failedSchema = error.schema;
         if (failedSchema != null) {
+          failedSchema._serverErrorHandler = errorHandler;
           try {
             await failedSchema.onValidationError(request, error.errors);
           } catch (_) {
             // Response already committed or client disconnected.
+          } finally {
+            failedSchema._serverErrorHandler = null;
           }
+          return;
+        }
+
+        if (errorHandler != null) {
+          await _respondError(request, error);
           return;
         }
 
@@ -480,23 +512,20 @@ class LiteServer {
         return;
       }
 
-      if (error is HttpBadRequestException) {
-        await _respondQuietly(
-          request,
-          HttpStatus.badRequest,
-          error.message,
-        );
+      if (error is HttpError) {
+        if (error.statusCode >= HttpStatus.internalServerError) {
+          await _notifyErrorListeners(
+            errorListeners,
+            request,
+            error,
+            stackTrace,
+          );
+        }
+        await _respondError(request, error);
         return;
       }
 
-      for (final callback in errorListeners) {
-        try {
-          await callback(request, error, stackTrace);
-        } catch (e) {
-          // ignore: avoid_print
-          print('Error in error listener: $e');
-        }
-      }
+      await _notifyErrorListeners(errorListeners, request, error, stackTrace);
 
       final handler = listenOnError ?? onError;
 
@@ -510,12 +539,69 @@ class LiteServer {
         return;
       }
 
-      await _respondQuietly(request, HttpStatus.internalServerError, null);
+      await _respondError(
+        request,
+        HttpError(
+          HttpStatus.internalServerError,
+          'Internal server error',
+          code: 'INTERNAL_ERROR',
+          cause: error,
+        ),
+        emptyDefaultBody: true,
+      );
     } finally {
       timeoutTimer?.cancel();
       _maxBodySizes[request] = null;
       _activeRequests--;
     }
+  }
+
+  static Future<void> _notifyErrorListeners(
+    List<HttpErrorCallback> errorListeners,
+    HttpRequest request,
+    Object? error,
+    StackTrace stackTrace,
+  ) async {
+    for (final callback in errorListeners) {
+      try {
+        await callback(request, error, stackTrace);
+      } catch (e) {
+        // ignore: avoid_print
+        print('Error in error listener: $e');
+      }
+    }
+  }
+
+  Future<void> _respondError(
+    HttpRequest request,
+    HttpError error, {
+    bool closeConnection = false,
+    bool emptyDefaultBody = false,
+  }) async {
+    if (closeConnection) {
+      try {
+        request.response.persistentConnection = false;
+      } catch (_) {
+        // Response already committed.
+      }
+    }
+
+    final handler = errorHandler;
+    if (handler != null) {
+      try {
+        await handler(request, error);
+      } catch (e) {
+        // ignore: avoid_print
+        print('Error in errorHandler: $e');
+      }
+      return;
+    }
+
+    await _respondQuietly(
+      request,
+      error.statusCode,
+      emptyDefaultBody ? null : error.message,
+    );
   }
 
   /// Sends [statusCode], swallowing the failure when the response is already

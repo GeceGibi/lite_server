@@ -31,6 +31,16 @@ class _RecordingController extends HttpController {
   }
 }
 
+class _TinyBodySchema extends HttpSchema {
+  final HttpField<String> note = HttpField.string('note');
+
+  @override
+  int get maxBodyBytes => 32;
+
+  @override
+  List<HttpField<Object?>> get fields => [note];
+}
+
 void main() {
   group('request size limit', () {
     test('rejects a declared Content-Length over the limit', () async {
@@ -103,6 +113,145 @@ void main() {
 
       expect(response.statusCode, HttpStatus.ok);
       expect(response.body, 'hello');
+    });
+
+    test('errorHandler formats every framework and thrown HttpError uniformly',
+        () async {
+      final server = await TestServer.start(
+        LiteServer(
+          maxRequestSize: 128,
+          maxUriLength: 40,
+          errorHandler: (request, error) => request.response.json(
+            {
+              'ok': false,
+              'status': error.statusCode,
+              'code': error.code,
+              'message': error.message,
+              if (error.details.isNotEmpty) 'details': error.details,
+              if (error is HttpRequestTooLargeException) 'limit': error.limit,
+            },
+            code: error.statusCode,
+          ),
+          routes: [
+            HttpRoute.post(
+              path: '/echo',
+              handler: (request, payload) async {
+                await request.readBodyAsJson<Map<String, Object?>>();
+                await request.response.ok();
+              },
+            ),
+            HttpRoute.post(
+              path: '/tiny',
+              schema: _TinyBodySchema.new,
+              handler: (request, payload) => request.response.ok(),
+            ),
+            HttpRoute.get(
+              path: '/conflict',
+              handler: (request, payload) =>
+                  throw const HttpError.conflict('Email already registered'),
+            ),
+            HttpRoute.get(
+              path: '/crash',
+              handler: (request, payload) => throw StateError('db password'),
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      // 404 Not Found
+      final res404 = await server.get('/missing');
+      expect(res404.statusCode, HttpStatus.notFound);
+      expect(res404.json, {
+        'ok': false,
+        'status': 404,
+        'code': 'NOT_FOUND',
+        'message': 'Not found',
+      });
+
+      // 405 Method Not Allowed (preserves Allow header)
+      final res405 = await server.get('/echo');
+      expect(res405.statusCode, HttpStatus.methodNotAllowed);
+      expect(res405.header('allow'), contains('POST'));
+      expect(res405.json, {
+        'ok': false,
+        'status': 405,
+        'code': 'METHOD_NOT_ALLOWED',
+        'message': 'Method not allowed',
+      });
+
+      // 400 Bad JSON
+      final res400 = await server.send('POST', '/echo', body: '{bad');
+      expect(res400.statusCode, HttpStatus.badRequest);
+      expect(res400.json, {
+        'ok': false,
+        'status': 400,
+        'code': 'BAD_REQUEST',
+        'message': 'Invalid JSON body',
+      });
+
+      // 400 Schema validation
+      final resVal = await server.send(
+        'POST',
+        '/tiny',
+        headers: {'content-type': 'application/json'},
+        body: '{}',
+      );
+      expect(resVal.statusCode, HttpStatus.badRequest);
+      expect((resVal.json! as Map)['code'], 'VALIDATION_ERROR');
+      expect((resVal.json! as Map)['details'], isNotEmpty);
+
+      // 413 Global Content-Length
+      final res413Global = await server.send('POST', '/echo', body: 'x' * 300);
+      expect(res413Global.statusCode, HttpStatus.requestEntityTooLarge);
+      expect(res413Global.json, {
+        'ok': false,
+        'status': 413,
+        'code': 'PAYLOAD_TOO_LARGE',
+        'message': 'Request too large',
+        'limit': 128,
+      });
+
+      // 413 Schema maxBodyBytes
+      final res413Schema = await server.send(
+        'POST',
+        '/tiny',
+        headers: {'content-type': 'application/json'},
+        body: '{"note":"${'a' * 60}"}',
+      );
+      expect(res413Schema.statusCode, HttpStatus.requestEntityTooLarge);
+      expect(res413Schema.json, {
+        'ok': false,
+        'status': 413,
+        'code': 'PAYLOAD_TOO_LARGE',
+        'message': 'Request too large',
+        'limit': 32,
+      });
+
+      // 414 URI Too Long
+      final res414 = await server.get('/${'a' * 60}');
+      expect(res414.statusCode, HttpStatus.requestUriTooLong);
+      expect((res414.json! as Map)['code'], 'URI_TOO_LONG');
+
+      // Handler-thrown HttpError.conflict (409)
+      final res409 = await server.get('/conflict');
+      expect(res409.statusCode, HttpStatus.conflict);
+      expect(res409.json, {
+        'ok': false,
+        'status': 409,
+        'code': 'CONFLICT',
+        'message': 'Email already registered',
+      });
+
+      // 500 Internal Server Error (never leaks internal exception message)
+      final res500 = await server.get('/crash');
+      expect(res500.statusCode, HttpStatus.internalServerError);
+      expect(res500.json, {
+        'ok': false,
+        'status': 500,
+        'code': 'INTERNAL_ERROR',
+        'message': 'Internal server error',
+      });
     });
   });
 
