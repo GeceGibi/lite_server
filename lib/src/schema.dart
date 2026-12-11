@@ -394,190 +394,199 @@ class HttpField<T> {
     return result;
   }
 
+  static String _truncateKey(Object? key) {
+    final raw = key.toString();
+    return raw.length > 64 ? '${raw.substring(0, 64)}...' : raw;
+  }
+
+  bool _checkRange(num value, String label, List<String> errors) {
+    if (min != null && value < min!) {
+      _fail(errors, 'Field "$label" must be >= $min');
+      return false;
+    }
+    if (max != null && value > max!) {
+      _fail(errors, 'Field "$label" must be <= $max');
+      return false;
+    }
+    return true;
+  }
+
   T? _parseBuiltin(
     Object raw,
     String label,
     List<String> errors, {
     required bool fromString,
   }) {
-    switch (jsonType) {
-      case 'string':
-        if (raw is! String) {
-          _fail(errors, 'Field "$label" must be a string');
+    return switch (jsonType) {
+      'string' => _parseString(raw, label, errors),
+      'integer' => _parseInt(raw, label, errors, fromString: fromString),
+      'number' => _parseNumber(raw, label, errors, fromString: fromString),
+      'boolean' => _parseBool(raw, label, errors, fromString: fromString),
+      'array' => _parseArray(raw, label, errors, fromString: fromString),
+      'object' => _parseObject(raw, label, errors),
+      _ => () {
+          errors.add('Unsupported field type "$jsonType" on "$label"');
           return null;
-        }
-        if (minLength != null && raw.length < minLength!) {
-          _fail(
-            errors,
-            'Field "$label" must be at least $minLength characters',
-          );
-          return null;
-        }
-        if (maxLength != null && raw.length > maxLength!) {
-          _fail(errors, 'Field "$label" must be at most $maxLength characters');
-          return null;
-        }
-        if (_compiledPattern != null && !_compiledPattern.hasMatch(raw)) {
-          _fail(errors, 'Field "$label" does not match required pattern');
-          return null;
-        }
-        if (enumValues != null && !enumValues!.contains(raw)) {
-          _fail(
-            errors,
-            'Field "$label" must be one of: ${enumValues!.join(', ')}',
-          );
-          return null;
-        }
-        return raw as T;
+        }(),
+    };
+  }
 
-      case 'integer':
-        final int? parsed;
-        if (raw is int) {
-          parsed = raw;
-        } else if (fromString && raw is String) {
-          parsed = int.tryParse(raw);
-        } else {
-          parsed = null;
-        }
-        if (parsed == null) {
-          _fail(errors, 'Field "$label" must be an integer');
-          return null;
-        }
-        if (min != null && parsed < min!) {
-          _fail(errors, 'Field "$label" must be >= $min');
-          return null;
-        }
-        if (max != null && parsed > max!) {
-          _fail(errors, 'Field "$label" must be <= $max');
-          return null;
-        }
-        return parsed as T;
-
-      case 'number':
-        final num? parsed;
-        if (raw is num) {
-          parsed = raw;
-        } else if (fromString && raw is String) {
-          parsed = num.tryParse(raw);
-        } else {
-          parsed = null;
-        }
-        if (parsed == null || parsed.isNaN || parsed.isInfinite) {
-          _fail(errors, 'Field "$label" must be a finite number');
-          return null;
-        }
-        if (min != null && parsed < min!) {
-          _fail(errors, 'Field "$label" must be >= $min');
-          return null;
-        }
-        if (max != null && parsed > max!) {
-          _fail(errors, 'Field "$label" must be <= $max');
-          return null;
-        }
-        return parsed as T;
-
-      case 'boolean':
-        final bool? parsed;
-        if (raw is bool) {
-          parsed = raw;
-        } else if (fromString && raw is String) {
-          final lower = raw.toLowerCase();
-          if (lower == 'true' || lower == '1') {
-            parsed = true;
-          } else if (lower == 'false' || lower == '0') {
-            parsed = false;
-          } else {
-            parsed = null;
-          }
-        } else {
-          parsed = null;
-        }
-        if (parsed == null) {
-          _fail(errors, 'Field "$label" must be a boolean');
-          return null;
-        }
-        return parsed as T;
-
-      case 'array':
-        if (raw is! List) {
-          _fail(errors, 'Field "$label" must be a list');
-          return null;
-        }
-        if (minItems != null && raw.length < minItems!) {
-          _fail(errors, 'Field "$label" must contain at least $minItems items');
-          return null;
-        }
-        if (maxItems != null && raw.length > maxItems!) {
-          _fail(errors, 'Field "$label" must contain at most $maxItems items');
-          return null;
-        }
-        final itemSpec = item!;
-        return itemSpec._parseTypedList(
-          raw,
-          label,
-          errors,
-          fromString: fromString,
-        ) as T?;
-
-      case 'object':
-        if (raw is! Map) {
-          _fail(errors, 'Field "$label" must be a JSON object');
-          return null;
-        }
-        final map = <String, Object?>{};
-        final known = <String>{};
-        final subFields = objectFields ?? const [];
-        final beforeCount = errors.length;
-
-        for (final f in subFields) {
-          known.add(f.name);
-          final Object? subRaw = raw[f.name];
-          if (subRaw == null) {
-            if (f.required && f.defaultValue == null) {
-              f._fail(errors, 'Missing required field "$label.${f.name}"');
-            } else if (f.defaultValue != null) {
-              map[f.name] = f.defaultValue;
-            }
-            continue;
-          }
-          final val = f._parseValue(
-            subRaw,
-            '$label.${f.name}',
-            errors,
-            fromString: false,
-          );
-          if (val != null) {
-            map[f.name] = val;
-          }
-        }
-
-        if (!allowUnknown) {
-          for (final key in raw.keys) {
-            if (errors.length >= _maxCollectedErrors) {
-              break;
-            }
-            if (!known.contains(key)) {
-              final rawKey = key.toString();
-              final safeKey =
-                  rawKey.length > 64 ? '${rawKey.substring(0, 64)}...' : rawKey;
-              errors.add('Unknown field "$label.$safeKey"');
-            }
-          }
-        } else {
-          for (final entry in raw.entries) {
-            final key = entry.key.toString();
-            if (!known.contains(key)) {
-              map[key] = entry.value;
-            }
-          }
-        }
-
-        return errors.length == beforeCount ? map as T : null;
-
-      default:
-        errors.add('Unsupported field type "$jsonType" on "$label"');
-        return null;
+  T? _parseString(Object raw, String label, List<String> errors) {
+    if (raw is! String) {
+      _fail(errors, 'Field "$label" must be a string');
+      return null;
     }
+    if (minLength != null && raw.length < minLength!) {
+      _fail(errors, 'Field "$label" must be at least $minLength characters');
+      return null;
+    }
+    if (maxLength != null && raw.length > maxLength!) {
+      _fail(errors, 'Field "$label" must be at most $maxLength characters');
+      return null;
+    }
+    if (_compiledPattern != null && !_compiledPattern.hasMatch(raw)) {
+      _fail(errors, 'Field "$label" does not match required pattern');
+      return null;
+    }
+    if (enumValues != null && !enumValues!.contains(raw)) {
+      _fail(errors, 'Field "$label" must be one of: ${enumValues!.join(', ')}');
+      return null;
+    }
+    return raw as T;
+  }
+
+  T? _parseInt(
+    Object raw,
+    String label,
+    List<String> errors, {
+    required bool fromString,
+  }) {
+    final parsed = raw is int
+        ? raw
+        : (fromString && raw is String ? int.tryParse(raw) : null);
+    if (parsed == null) {
+      _fail(errors, 'Field "$label" must be an integer');
+      return null;
+    }
+    return _checkRange(parsed, label, errors) ? parsed as T : null;
+  }
+
+  T? _parseNumber(
+    Object raw,
+    String label,
+    List<String> errors, {
+    required bool fromString,
+  }) {
+    final parsed = raw is num
+        ? raw
+        : (fromString && raw is String ? num.tryParse(raw) : null);
+    if (parsed == null || parsed.isNaN || parsed.isInfinite) {
+      _fail(errors, 'Field "$label" must be a finite number');
+      return null;
+    }
+    return _checkRange(parsed, label, errors) ? parsed as T : null;
+  }
+
+  T? _parseBool(
+    Object raw,
+    String label,
+    List<String> errors, {
+    required bool fromString,
+  }) {
+    bool? parsed;
+    if (raw is bool) {
+      parsed = raw;
+    } else if (fromString && raw is String) {
+      final lower = raw.toLowerCase();
+      if (lower == 'true' || lower == '1') {
+        parsed = true;
+      } else if (lower == 'false' || lower == '0') {
+        parsed = false;
+      }
+    }
+    if (parsed == null) {
+      _fail(errors, 'Field "$label" must be a boolean');
+      return null;
+    }
+    return parsed as T;
+  }
+
+  T? _parseArray(
+    Object raw,
+    String label,
+    List<String> errors, {
+    required bool fromString,
+  }) {
+    if (raw is! List) {
+      _fail(errors, 'Field "$label" must be a list');
+      return null;
+    }
+    if (minItems != null && raw.length < minItems!) {
+      _fail(errors, 'Field "$label" must contain at least $minItems items');
+      return null;
+    }
+    if (maxItems != null && raw.length > maxItems!) {
+      _fail(errors, 'Field "$label" must contain at most $maxItems items');
+      return null;
+    }
+    return item!._parseTypedList(
+      raw,
+      label,
+      errors,
+      fromString: fromString,
+    ) as T?;
+  }
+
+  T? _parseObject(Object raw, String label, List<String> errors) {
+    if (raw is! Map) {
+      _fail(errors, 'Field "$label" must be a JSON object');
+      return null;
+    }
+    final map = <String, Object?>{};
+    final known = <String>{};
+    final beforeCount = errors.length;
+
+    for (final f in objectFields ?? const <HttpField<Object?>>[]) {
+      known.add(f.name);
+      final Object? subRaw = raw[f.name];
+      if (subRaw == null) {
+        if (f.required && f.defaultValue == null) {
+          f._fail(errors, 'Missing required field "$label.${f.name}"');
+        } else if (f.defaultValue != null) {
+          map[f.name] = f.defaultValue;
+        }
+        continue;
+      }
+      final val = f._parseValue(
+        subRaw,
+        '$label.${f.name}',
+        errors,
+        fromString: false,
+      );
+      if (val != null) {
+        map[f.name] = val;
+      }
+    }
+
+    if (!allowUnknown) {
+      for (final key in raw.keys) {
+        if (errors.length >= _maxCollectedErrors) {
+          break;
+        }
+        if (!known.contains(key)) {
+          errors.add('Unknown field "$label.${_truncateKey(key)}"');
+        }
+      }
+    } else {
+      for (final entry in raw.entries) {
+        final key = entry.key.toString();
+        if (!known.contains(key)) {
+          map[key] = entry.value;
+        }
+      }
+    }
+
+    return errors.length == beforeCount ? map as T : null;
   }
 
   /// Builds a runtime-typed `List<T>` using this field's own generic type [T].
@@ -768,9 +777,7 @@ abstract class HttpSchema {
             break;
           }
           if (!known.contains(key)) {
-            final safeKey =
-                key.length > 64 ? '${key.substring(0, 64)}...' : key;
-            errors.add('Unknown body field "$safeKey"');
+            errors.add('Unknown body field "${HttpField._truncateKey(key)}"');
           }
         }
       }

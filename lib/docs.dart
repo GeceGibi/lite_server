@@ -235,7 +235,7 @@ class DocsController extends HttpController {
     return value;
   }
 
-  Future<HttpControllerBehavior> _serveSpec(HttpRequest request) async {
+  Future<HttpControllerBehavior> _serveSpec(HttpRequest request) {
     final bytes = _cachedSpec ??= Uint8List.fromList(
       utf8.encode(
         jsonEncode(
@@ -250,22 +250,10 @@ class DocsController extends HttpController {
         ),
       ),
     );
-
-    request.response.statusCode = HttpStatus.ok;
-    request.response.headers
-      ..contentType = ContentType.json
-      ..contentLength = bytes.length
-      ..set('X-Content-Type-Options', 'nosniff');
-
-    if (request.method != 'HEAD') {
-      request.response.add(bytes);
-    }
-
-    await request.response.close();
-    return const HttpControllerBehavior.revoke();
+    return _sendBytes(request, bytes, ContentType.json);
   }
 
-  Future<HttpControllerBehavior> _serveHtml(HttpRequest request) async {
+  Future<HttpControllerBehavior> _serveHtml(HttpRequest request) {
     final bytes = _cachedHtml ??= Uint8List.fromList(utf8.encode(_buildHtml()));
     final cdnOrigin = Uri.tryParse(cdnUrl)?.origin ?? '';
     final csp = "default-src 'self'; "
@@ -275,13 +263,24 @@ class DocsController extends HttpController {
         "img-src 'self' data: https:; "
         "font-src 'self' $cdnOrigin data:; "
         "frame-ancestors 'none'";
+    return _sendBytes(request, bytes, ContentType.html, csp: csp);
+  }
 
+  static Future<HttpControllerBehavior> _sendBytes(
+    HttpRequest request,
+    Uint8List bytes,
+    ContentType contentType, {
+    String? csp,
+  }) async {
     request.response.statusCode = HttpStatus.ok;
     request.response.headers
-      ..contentType = ContentType.html
+      ..contentType = contentType
       ..contentLength = bytes.length
-      ..set('X-Content-Type-Options', 'nosniff')
-      ..set('Content-Security-Policy', csp);
+      ..set('X-Content-Type-Options', 'nosniff');
+
+    if (csp != null) {
+      request.response.headers.set('Content-Security-Policy', csp);
+    }
 
     if (request.method != 'HEAD') {
       request.response.add(bytes);
