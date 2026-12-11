@@ -4,17 +4,22 @@ part of '../lite_server.dart';
 ///
 /// [allowCredentials] defaults to `false` and cannot be combined with a
 /// wildcard `'*'` in [allowedOrigins] (preventing arbitrary origin reflection
-/// with credentials).
+/// with credentials). Use [originValidator] for dynamic origin matching (e.g.
+/// local development ports or Tailscale networks).
 class CorsOriginController extends HttpController {
   CorsOriginController({
-    this.allowedOrigins = const {'*'},
+    Set<String>? allowedOrigins,
+    this.originValidator,
     this.allowedHeaders = headers,
     this.allowedMethods = methods,
     this.maxAge = const Duration(hours: 24),
     this.allowCredentials = false,
     this.exposeHeaders = '',
-  })  : _normalizedOrigins = {
-          for (final o in allowedOrigins)
+  })  : allowedOrigins = allowedOrigins ??
+            (originValidator == null ? const {'*'} : const {}),
+        _normalizedOrigins = {
+          for (final o in allowedOrigins ??
+              (originValidator == null ? const {'*'} : const <String>{}))
             if (o == '*') '*' else _HttpUtils.originOf(o) ?? o.toLowerCase(),
         },
         _normalizedMethods = {
@@ -32,6 +37,11 @@ class CorsOriginController extends HttpController {
   }
 
   final Set<String> allowedOrigins;
+
+  /// Optional dynamic predicate evaluated on normalized origins
+  /// (`scheme://host[:port]`).
+  final bool Function(String origin)? originValidator;
+
   final Set<String> allowedHeaders;
   final Set<String> allowedMethods;
   final Duration maxAge;
@@ -77,13 +87,16 @@ class CorsOriginController extends HttpController {
         requestMethod == 'OPTIONS' && origin != null && preflightMethod != null;
 
     if (!isPreflight && !_normalizedMethods.contains(requestMethod)) {
-      return _rejectMethod(response);
+      response.headers.set(HttpHeaders.allowHeader, _allowMethodsHeader);
+      throw const HttpError.methodNotAllowed();
     }
 
     final normalizedOrigin =
         origin != null && origin != 'null' ? _HttpUtils.originOf(origin) : null;
     final isAllowedOrigin = normalizedOrigin != null &&
-        (_allowsAnyOrigin || _normalizedOrigins.contains(normalizedOrigin));
+        (_allowsAnyOrigin ||
+            _normalizedOrigins.contains(normalizedOrigin) ||
+            (originValidator?.call(normalizedOrigin) ?? false));
 
     if (!_allowsAnyOrigin) {
       response.headers.add(HttpHeaders.varyHeader, 'Origin');
@@ -109,30 +122,15 @@ class CorsOriginController extends HttpController {
       return const HttpControllerBehavior.next();
     }
 
-    return _handlePreflight(
-      response,
-      isAllowedOrigin: isAllowedOrigin,
-      preflightMethod: preflightMethod,
-    );
-  }
-
-  Future<HttpControllerBehavior> _rejectMethod(HttpResponse response) async {
-    response.headers.set(HttpHeaders.allowHeader, _allowMethodsHeader);
-    await response.methodNotAllowed();
-    return const HttpControllerBehavior.revoke();
-  }
-
-  Future<HttpControllerBehavior> _handlePreflight(
-    HttpResponse response, {
-    required bool isAllowedOrigin,
-    required String preflightMethod,
-  }) async {
     if (!isAllowedOrigin ||
         !_normalizedMethods.contains(preflightMethod.toUpperCase())) {
-      await response.forbidden(message: 'CORS preflight rejected');
-      return const HttpControllerBehavior.revoke();
+      throw const HttpError.forbidden('CORS preflight rejected');
     }
 
+    return _sendPreflightOk(response);
+  }
+
+  Future<HttpControllerBehavior> _sendPreflightOk(HttpResponse response) async {
     response.headers
       ..set('Access-Control-Allow-Headers', _allowHeadersHeader)
       ..set('Access-Control-Allow-Methods', _allowMethodsHeader)

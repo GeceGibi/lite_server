@@ -60,6 +60,9 @@ class HttpField<T> {
     this.item,
     this.objectFields,
     this.allowUnknown = false,
+    this.trim = false,
+    this.nonBlank = false,
+    this.emptyAsNull = false,
     this.validator,
     this.errorMessage,
   }) : _compiledPattern = pattern == null ? null : _compilePattern(pattern);
@@ -89,6 +92,9 @@ class HttpField<T> {
     int? maxLength,
     String? pattern,
     List<String>? enumValues,
+    bool trim = false,
+    bool nonBlank = false,
+    bool emptyAsNull = false,
     HttpFieldValidator<String>? validator,
     String? errorMessage,
     String? description,
@@ -103,6 +109,9 @@ class HttpField<T> {
         maxLength: maxLength,
         pattern: pattern,
         enumValues: enumValues,
+        trim: trim,
+        nonBlank: nonBlank,
+        emptyAsNull: emptyAsNull,
         validator: validator,
         errorMessage: errorMessage,
         description: description,
@@ -116,6 +125,7 @@ class HttpField<T> {
     int? defaultValue,
     num? min,
     num? max,
+    bool emptyAsNull = false,
     HttpFieldValidator<int>? validator,
     String? errorMessage,
     String? description,
@@ -128,6 +138,7 @@ class HttpField<T> {
         defaultValue: defaultValue,
         min: min,
         max: max,
+        emptyAsNull: emptyAsNull,
         validator: validator,
         errorMessage: errorMessage,
         description: description,
@@ -141,6 +152,7 @@ class HttpField<T> {
     num? defaultValue,
     num? min,
     num? max,
+    bool emptyAsNull = false,
     HttpFieldValidator<num>? validator,
     String? errorMessage,
     String? description,
@@ -153,6 +165,7 @@ class HttpField<T> {
         defaultValue: defaultValue,
         min: min,
         max: max,
+        emptyAsNull: emptyAsNull,
         validator: validator,
         errorMessage: errorMessage,
         description: description,
@@ -164,6 +177,7 @@ class HttpField<T> {
     FieldSource source = FieldSource.body,
     bool required = true,
     bool? defaultValue,
+    bool emptyAsNull = false,
     HttpFieldValidator<bool>? validator,
     String? errorMessage,
     String? description,
@@ -174,6 +188,7 @@ class HttpField<T> {
         required: required,
         jsonType: 'boolean',
         defaultValue: defaultValue,
+        emptyAsNull: emptyAsNull,
         validator: validator,
         errorMessage: errorMessage,
         description: description,
@@ -248,6 +263,9 @@ class HttpField<T> {
   final HttpField<Object?>? item;
   final List<HttpField<Object?>>? objectFields;
   final bool allowUnknown;
+  final bool trim;
+  final bool nonBlank;
+  final bool emptyAsNull;
   final HttpFieldValidator<T>? validator;
   final String? errorMessage;
 
@@ -344,15 +362,20 @@ class HttpField<T> {
     String? pathPrefix,
   }) {
     final label = pathPrefix ?? name;
+    final isEmptyString =
+        raw is String && (trim ? raw.trim().isEmpty : raw.isEmpty);
+    final effectiveRaw =
+        emptyAsNull && fromString && isEmptyString ? null : raw;
 
-    if (raw == null) {
+    if (effectiveRaw == null) {
       if (required && defaultValue == null) {
         _fail(errors, 'Missing required ${source.name} field "$label"');
       }
       return;
     }
 
-    final parsed = _parseValue(raw, label, errors, fromString: fromString);
+    final parsed =
+        _parseValue(effectiveRaw, label, errors, fromString: fromString);
     if (parsed == null) {
       return;
     }
@@ -436,23 +459,28 @@ class HttpField<T> {
       _fail(errors, 'Field "$label" must be a string');
       return null;
     }
-    if (minLength != null && raw.length < minLength!) {
+    final value = trim ? raw.trim() : raw;
+    if (nonBlank && value.trim().isEmpty) {
+      _fail(errors, 'Field "$label" must not be blank');
+      return null;
+    }
+    if (minLength != null && value.length < minLength!) {
       _fail(errors, 'Field "$label" must be at least $minLength characters');
       return null;
     }
-    if (maxLength != null && raw.length > maxLength!) {
+    if (maxLength != null && value.length > maxLength!) {
       _fail(errors, 'Field "$label" must be at most $maxLength characters');
       return null;
     }
-    if (_compiledPattern != null && !_compiledPattern.hasMatch(raw)) {
+    if (_compiledPattern != null && !_compiledPattern.hasMatch(value)) {
       _fail(errors, 'Field "$label" does not match required pattern');
       return null;
     }
-    if (enumValues != null && !enumValues!.contains(raw)) {
+    if (enumValues != null && !enumValues!.contains(value)) {
       _fail(errors, 'Field "$label" must be one of: ${enumValues!.join(', ')}');
       return null;
     }
-    return raw as T;
+    return value as T;
   }
 
   T? _parseInt(

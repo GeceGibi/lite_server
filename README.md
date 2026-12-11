@@ -6,7 +6,7 @@ Lightweight, hardened `HttpServer` wrapper for Dart with method-aware routing, n
 
 ```yaml
 dependencies:
-  lite_server: ^0.6.1
+  lite_server: ^0.7.0
 ```
 
 ## Request Pipeline
@@ -148,6 +148,7 @@ Future<void> _serve(LiteServer app) async {
 | `onError` | `null` | Async `HttpErrorCallback` for unhandled `500` errors (overrides `errorHandler` for 500) |
 
 - `listen(HttpServer, {controllers, onError, logStartup = true})` returns `StreamSubscription<HttpRequest>`.
+- `close({drainTimeout = 10s, closeHttpServers = true})` stops accepting requests and drains in-flight requests gracefully.
 - Introspection: `registeredPaths`, `routesInfo`, `activeRequests`.
 - Startup checks throw `ArgumentError`/`RangeError` on duplicate routes (including `/user/<id>` vs `/user/<name>`), invalid limits, duplicate schema fields, or mismatched `FieldSource.path` names.
 
@@ -155,7 +156,8 @@ Future<void> _serve(LiteServer app) async {
 
 - Constructors: `HttpRoute`, `HttpRoute.group`, `.get`, `.post`, `.put`, `.patch`, `.delete`, `.head`, `.options`, `.all`.
 - Typed schema shorthands: `HttpRoute.typed`, `.typedGet`, `.typedPost`, `.typedPut`, `.typedPatch`, `.typedDelete`.
-- Top-level paths start with `/`; nested child paths do not. Trailing slashes are normalized.
+- Per-route overrides: `maxRequestSize` and `requestTimeout` (use `HttpRoute.noTimeout` for SSE / long streams).
+- Top-level paths start with `/`; nested child paths do not (`path: ''` acts as an index route inside `HttpRoute.group`). Trailing slashes are normalized.
 - Placeholders (`<id>`) match one segment, percent-decode into `payload.parameter('id')`, and are inherited by nested routes (`/user/<id>/detail`).
 - `controllers` are inherited by all nested routes; `schema` applies only to the route it is attached to.
 
@@ -163,7 +165,7 @@ Future<void> _serve(LiteServer app) async {
 
 Optional per-route validation. Routes without `schema` accept any payload; routes with `schema` instantiate a fresh schema per request (`MySchema.new`) for concurrency safety.
 
-- **Fields:** `HttpField.string`, `.integer`, `.number`, `.boolean`, `.list<E>`, `.object` — all support `errorMessage` (applies to built-in and custom checks) and `validator: (T v) => T?` (non-null becomes `.value`, `null` rejects with `400`).
+- **Fields:** `HttpField.string` (supports `trim`, `nonBlank`), `.integer`, `.number`, `.boolean`, `.list<E>`, `.object` — scalar fields support `emptyAsNull` (e.g. `?limit=`), and all fields support `errorMessage` and `validator: (T v) => T?`.
 - **Sources:** `FieldSource.body` (default), `FieldSource.query`, `FieldSource.header`, `FieldSource.path`.
 - **Hooks:**
   - `int? get maxBodyBytes => null` — per-route body byte limit (`413`, capped by `LiteServer.maxRequestSize`).
@@ -215,15 +217,16 @@ final app = LiteServer(
 | `allowedExtensions` | `const {}` | Extension allowlist (case-insensitive, dot optional) |
 | `cacheControl` | `null` | Optional `Cache-Control` header value |
 
-Supports `Last-Modified` / `If-Modified-Since` (`304`), `X-Content-Type-Options: nosniff`, streaming I/O, and symlink containment checks on both files and listed directories.
+Supports `ETag` / `If-None-Match` and `Last-Modified` / `If-Modified-Since` (`304`), `X-Content-Type-Options: nosniff`, streaming I/O, symlink containment, and unified `errorHandler` errors.
 
 ### Built-in Controllers
 
 | Controller | Purpose | Key Options |
 | --- | --- | --- |
 | `SecurityHeadersController` | Defensive headers (`nosniff`, `X-Frame-Options`, `Referrer-Policy`, `COOP`, optional `CSP`/`HSTS`), strips `Server` & `X-XSS-Protection` | `frameOptions`, `contentSecurityPolicy`, `hstsMaxAge`, `removeServerHeader` |
-| `CorsOriginController` | Strict CORS + preflight (`allowCredentials` defaults to `false`; rejects `*` + credentials and `Origin: null`; emits `Vary: Origin` on allowlisted configs) | `allowedOrigins`, `allowedMethods`, `allowedHeaders`, `allowCredentials`, `maxAge`, `exposeHeaders` |
-| `CsrfController` | Stateless CSRF guard for unsafe methods (`Sec-Fetch-Site` + `Origin`/`Referer` vs `Host`, rejects duplicate security headers) | `trustedOrigins`, `safeMethods`, `allowMissingOrigin`, `onRejected` |
+| `CorsOriginController` | Strict CORS + preflight (`allowCredentials` defaults to `false`; rejects `*` + credentials and `Origin: null`; emits `Vary: Origin` on allowlisted configs) | `allowedOrigins`, `originValidator`, `allowedMethods`, `allowedHeaders`, `allowCredentials`, `maxAge`, `exposeHeaders` |
+| `CsrfController` | Stateless CSRF guard for unsafe methods (`Sec-Fetch-Site` + `Origin`/`Referer` vs `Host`, rejects duplicate security headers) | `trustedOrigins`, `originValidator`, `safeMethods`, `allowMissingOrigin`, `onRejected` |
+| `JsonContentTypeController` | Enforces `application/json` (or `+json`) on mutating requests (`415` via `errorHandler`) | `methods`, `allowMultipart`, `allowEmptyBody`, `excludePaths` |
 | `LoggerController` | Sanitized logs (CRLF + ANSI strip), omits query strings by default, ISO daily files (`YYYY-MM-DD.log`) with size rotation | `level`, `path`, `printLogs`, `onLog`, `trustedProxies`, `includeQuery`, `skipPaths`, `maxFileSize` |
 
 ### Auto OpenAPI / Scalar Docs (Opt-in)

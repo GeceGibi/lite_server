@@ -8,17 +8,24 @@ class HttpRoute {
     this.schema,
     this.controllers,
     this.routes,
+    this.maxRequestSize,
+    this.requestTimeout,
   });
 
   /// Groups nested [routes] under a shared [path] and optional [controllers]
   /// without attaching a handler to the prefix itself.
+  ///
+  /// Nested child routes may use `path: ''` as an index route to register
+  /// multiple methods directly on the group's path.
   const HttpRoute.group({
     required this.path,
     required List<HttpRoute> this.routes,
     this.controllers,
   })  : methods = const {},
         handler = null,
-        schema = null;
+        schema = null,
+        maxRequestSize = null,
+        requestTimeout = null;
 
   const HttpRoute.get({
     required this.path,
@@ -26,6 +33,8 @@ class HttpRoute {
     this.schema,
     this.controllers,
     this.routes,
+    this.maxRequestSize,
+    this.requestTimeout,
   }) : methods = const {'GET'};
 
   const HttpRoute.post({
@@ -34,6 +43,8 @@ class HttpRoute {
     this.schema,
     this.controllers,
     this.routes,
+    this.maxRequestSize,
+    this.requestTimeout,
   }) : methods = const {'POST'};
 
   const HttpRoute.put({
@@ -42,6 +53,8 @@ class HttpRoute {
     this.schema,
     this.controllers,
     this.routes,
+    this.maxRequestSize,
+    this.requestTimeout,
   }) : methods = const {'PUT'};
 
   const HttpRoute.patch({
@@ -50,6 +63,8 @@ class HttpRoute {
     this.schema,
     this.controllers,
     this.routes,
+    this.maxRequestSize,
+    this.requestTimeout,
   }) : methods = const {'PATCH'};
 
   const HttpRoute.delete({
@@ -58,6 +73,8 @@ class HttpRoute {
     this.schema,
     this.controllers,
     this.routes,
+    this.maxRequestSize,
+    this.requestTimeout,
   }) : methods = const {'DELETE'};
 
   const HttpRoute.head({
@@ -66,6 +83,8 @@ class HttpRoute {
     this.schema,
     this.controllers,
     this.routes,
+    this.maxRequestSize,
+    this.requestTimeout,
   }) : methods = const {'HEAD'};
 
   const HttpRoute.options({
@@ -74,6 +93,8 @@ class HttpRoute {
     this.schema,
     this.controllers,
     this.routes,
+    this.maxRequestSize,
+    this.requestTimeout,
   }) : methods = const {'OPTIONS'};
 
   const HttpRoute.all({
@@ -82,6 +103,8 @@ class HttpRoute {
     this.schema,
     this.controllers,
     this.routes,
+    this.maxRequestSize,
+    this.requestTimeout,
   }) : methods = const {
           'POST',
           'GET',
@@ -91,6 +114,10 @@ class HttpRoute {
           'DELETE',
           'PUT',
         };
+
+  /// Sentinel passed to [requestTimeout] to disable timeouts on a route
+  /// (e.g. SSE or long-running streams).
+  static const Duration noTimeout = Duration.zero;
 
   /// Defines a route whose handler receives the validated [HttpSchema] [S]
   /// directly without an explicit `payload.schema<S>()` call.
@@ -105,6 +132,8 @@ class HttpRoute {
     ) handler,
     List<HttpController>? controllers,
     List<HttpRoute>? routes,
+    int? maxRequestSize,
+    Duration? requestTimeout,
   }) {
     return HttpRoute(
       path: path,
@@ -112,6 +141,8 @@ class HttpRoute {
       schema: schema,
       controllers: controllers,
       routes: routes,
+      maxRequestSize: maxRequestSize,
+      requestTimeout: requestTimeout,
       handler: (request, payload) =>
           handler(request, payload, payload.schema<S>()),
     );
@@ -127,6 +158,8 @@ class HttpRoute {
     ) handler,
     List<HttpController>? controllers,
     List<HttpRoute>? routes,
+    int? maxRequestSize,
+    Duration? requestTimeout,
   }) =>
       typed<S>(
         path: path,
@@ -135,6 +168,8 @@ class HttpRoute {
         handler: handler,
         controllers: controllers,
         routes: routes,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
       );
 
   static HttpRoute typedPost<S extends HttpSchema>({
@@ -147,6 +182,8 @@ class HttpRoute {
     ) handler,
     List<HttpController>? controllers,
     List<HttpRoute>? routes,
+    int? maxRequestSize,
+    Duration? requestTimeout,
   }) =>
       typed<S>(
         path: path,
@@ -155,6 +192,8 @@ class HttpRoute {
         handler: handler,
         controllers: controllers,
         routes: routes,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
       );
 
   static HttpRoute typedPut<S extends HttpSchema>({
@@ -167,6 +206,8 @@ class HttpRoute {
     ) handler,
     List<HttpController>? controllers,
     List<HttpRoute>? routes,
+    int? maxRequestSize,
+    Duration? requestTimeout,
   }) =>
       typed<S>(
         path: path,
@@ -175,6 +216,8 @@ class HttpRoute {
         handler: handler,
         controllers: controllers,
         routes: routes,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
       );
 
   static HttpRoute typedPatch<S extends HttpSchema>({
@@ -187,6 +230,8 @@ class HttpRoute {
     ) handler,
     List<HttpController>? controllers,
     List<HttpRoute>? routes,
+    int? maxRequestSize,
+    Duration? requestTimeout,
   }) =>
       typed<S>(
         path: path,
@@ -195,6 +240,8 @@ class HttpRoute {
         handler: handler,
         controllers: controllers,
         routes: routes,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
       );
 
   static HttpRoute typedDelete<S extends HttpSchema>({
@@ -207,6 +254,8 @@ class HttpRoute {
     ) handler,
     List<HttpController>? controllers,
     List<HttpRoute>? routes,
+    int? maxRequestSize,
+    Duration? requestTimeout,
   }) =>
       typed<S>(
         path: path,
@@ -215,10 +264,13 @@ class HttpRoute {
         handler: handler,
         controllers: controllers,
         routes: routes,
+        maxRequestSize: maxRequestSize,
+        requestTimeout: requestTimeout,
       );
 
   /// Absolute path for top level routes (`/users`), relative for nested ones
-  /// (`users`). May contain `<name>` placeholders.
+  /// (`users`, or `''` for a group index route). May contain `<name>`
+  /// placeholders.
   final String path;
 
   /// Methods this route answers. Matching is case insensitive.
@@ -237,4 +289,12 @@ class HttpRoute {
 
   /// Controllers that run for this route and every route nested under it.
   final List<HttpController>? controllers;
+
+  /// Optional per-route body byte limit overriding [LiteServer.maxRequestSize]
+  /// (useful for large upload routes or tight endpoints).
+  final int? maxRequestSize;
+
+  /// Optional per-route timeout overriding [LiteServer.requestTimeout].
+  /// Pass [HttpRoute.noTimeout] (`Duration.zero`) to disable timeout (SSE).
+  final Duration? requestTimeout;
 }

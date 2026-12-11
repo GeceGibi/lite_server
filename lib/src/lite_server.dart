@@ -12,6 +12,7 @@ part 'controllers/logger.dart';
 part 'controllers/cors.dart';
 part 'controllers/csrf.dart';
 part 'controllers/security_headers.dart';
+part 'controllers/json_content_type.dart';
 part 'utils.dart';
 part 'extensions.dart';
 part 'models.dart';
@@ -111,8 +112,11 @@ class LiteServer {
   final _literalRoutes = <String, List<_HttpRouteMapper>>{};
   final _dynamicRoutes = <_HttpRouteMapper>[];
   final _staticFileRoutes = <_HttpRouteMapper>[];
+  final _bindings = <(HttpServer, StreamSubscription<HttpRequest>)>[];
 
   int _activeRequests = 0;
+  bool _closing = false;
+  Completer<void>? _drainCompleter;
 
   /// Current number of in-flight requests being handled by this server.
   int get activeRequests => _activeRequests;
@@ -124,6 +128,7 @@ class LiteServer {
     HttpErrorCallback? onError,
     bool logStartup = true,
   }) {
+    _closing = false;
     this.controllers = controllers;
 
     final subscription = server.listen(
@@ -135,12 +140,45 @@ class LiteServer {
       },
     );
 
+    _bindings.add((server, subscription));
+
     if (logStartup) {
       // ignore: avoid_print
       print('LiteServer running on ${server.address.address}:${server.port}');
     }
 
     return subscription;
+  }
+
+  /// Gracefully stops accepting new requests, waits up to [drainTimeout] for
+  /// in-flight requests to complete, and closes bound [HttpServer] instances
+  /// when [closeHttpServers] is `true`.
+  Future<void> close({
+    Duration drainTimeout = const Duration(seconds: 10),
+    bool closeHttpServers = true,
+  }) async {
+    _closing = true;
+    final activeBindings = List.of(_bindings);
+    _bindings.clear();
+
+    for (final (_, sub) in activeBindings) {
+      await sub.cancel();
+    }
+
+    if (_activeRequests > 0) {
+      final completer = _drainCompleter ??= Completer<void>();
+      if (drainTimeout > Duration.zero) {
+        await completer.future.timeout(drainTimeout, onTimeout: () {});
+      }
+      _drainCompleter = null;
+    }
+
+    if (closeHttpServers) {
+      final force = _activeRequests > 0;
+      for (final (server, _) in activeBindings) {
+        await server.close(force: force);
+      }
+    }
   }
 
   /// Rebuilds the route table from [routes].
@@ -319,6 +357,19 @@ class LiteServer {
     List<HttpController> globalControllers, [
     HttpErrorCallback? listenOnError,
   ]) async {
+    if (_closing) {
+      await _respondError(
+        request,
+        const HttpError(
+          HttpStatus.serviceUnavailable,
+          'Server shutting down',
+          code: 'SERVICE_UNAVAILABLE',
+        ),
+        closeConnection: true,
+      );
+      return;
+    }
+
     final concurrencyCap = maxConcurrentRequests;
     if (concurrencyCap != null && _activeRequests >= concurrencyCap) {
       await _respondError(
@@ -336,25 +387,37 @@ class LiteServer {
     _activeRequests++;
     final errorListeners = <HttpErrorCallback>[];
     var timedOut = false;
+    Timer? timeoutTimer;
 
-    final timeoutTimer = requestTimeout == null
-        ? null
-        : Timer(requestTimeout!, () {
-            timedOut = true;
-            try {
-              request.response
-                ..persistentConnection = false
-                ..statusCode = HttpStatus.requestTimeout;
-            } catch (_) {
-              // Headers already sent; still close below to break slow reads.
-            }
-            request.response.close().ignore();
-          });
+    void setTimeout(Duration? duration) {
+      timeoutTimer?.cancel();
+      if (duration == null || duration == Duration.zero) {
+        timeoutTimer = null;
+        return;
+      }
+      timeoutTimer = Timer(duration, () {
+        timedOut = true;
+        try {
+          request.response
+            ..persistentConnection = false
+            ..statusCode = HttpStatus.requestTimeout;
+        } catch (_) {
+          // Headers already sent; still close below to break slow reads.
+        }
+        request.response.close().ignore();
+      });
+    }
 
+    setTimeout(requestTimeout);
     _maxBodySizes[request] = maxRequestSize;
 
     try {
-      await _dispatch(request, globalControllers, errorListeners);
+      await _dispatch(
+        request,
+        globalControllers,
+        errorListeners,
+        setTimeout,
+      );
     } catch (error, stackTrace) {
       if (!timedOut) {
         await _handleError(
@@ -369,6 +432,12 @@ class LiteServer {
       timeoutTimer?.cancel();
       _maxBodySizes[request] = null;
       _activeRequests--;
+      if (_closing && _activeRequests == 0) {
+        final completer = _drainCompleter;
+        if (completer != null && !completer.isCompleted) {
+          completer.complete();
+        }
+      }
     }
   }
 
@@ -376,6 +445,7 @@ class LiteServer {
     HttpRequest request,
     List<HttpController> globalControllers,
     List<HttpErrorCallback> errorListeners,
+    void Function(Duration? duration) setTimeout,
   ) async {
     final uri = request.uri;
     if (uri.path.length + uri.query.length > maxUriLength) {
@@ -386,15 +456,6 @@ class LiteServer {
           'Request URI too long',
           code: 'URI_TOO_LONG',
         ),
-        closeConnection: true,
-      );
-      return;
-    }
-
-    if (request.headers.contentLength > maxRequestSize) {
-      await _respondError(
-        request,
-        HttpRequestTooLargeException(maxRequestSize),
         closeConnection: true,
       );
       return;
@@ -414,6 +475,20 @@ class LiteServer {
     final resolution = _resolve(uri.path, request.method);
     final mapper = resolution.mapper;
 
+    // Enforce body size ceiling after global controllers (SecurityHeaders +
+    // CORS) so browsers see a real `413` instead of a masked CORS error, and
+    // per-route `maxRequestSize` overrides take effect cleanly.
+    final effectiveMaxSize = mapper?.route.maxRequestSize ?? maxRequestSize;
+    _maxBodySizes[request] = effectiveMaxSize;
+    if (request.headers.contentLength > effectiveMaxSize) {
+      await _respondError(
+        request,
+        HttpRequestTooLargeException(effectiveMaxSize),
+        closeConnection: true,
+      );
+      return;
+    }
+
     if (mapper == null) {
       if (resolution.allowedMethods.isNotEmpty) {
         request.response.headers.set(
@@ -422,11 +497,7 @@ class LiteServer {
         );
         await _respondError(
           request,
-          const HttpError(
-            HttpStatus.methodNotAllowed,
-            'Method not allowed',
-            code: 'METHOD_NOT_ALLOWED',
-          ),
+          const HttpError.methodNotAllowed(),
           emptyDefaultBody: true,
         );
         return;
@@ -443,6 +514,11 @@ class LiteServer {
         emptyDefaultBody: true,
       );
       return;
+    }
+
+    final routeTimeout = mapper.route.requestTimeout;
+    if (routeTimeout != null) {
+      setTimeout(routeTimeout);
     }
 
     if (mapper.controllers.isNotEmpty &&
@@ -542,6 +618,7 @@ class LiteServer {
         'Internal server error',
         code: 'INTERNAL_ERROR',
         cause: error,
+        stackTrace: stackTrace,
       ),
       emptyDefaultBody: true,
     );

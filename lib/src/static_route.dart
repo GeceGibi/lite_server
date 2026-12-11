@@ -65,10 +65,11 @@ class HttpStaticRoute extends HttpRoute {
   }) async {
     final rootPath = _resolveRealPath(directory);
     if (rootPath == null) {
-      await request.response.internalServerError(
-        message: 'Static directory does not exist',
+      throw const HttpError(
+        HttpStatus.internalServerError,
+        'Static directory does not exist',
+        code: 'STATIC_DIR_MISSING',
       );
-      return;
     }
 
     final segments = _relativeSegments(
@@ -78,8 +79,7 @@ class HttpStaticRoute extends HttpRoute {
     );
 
     if (segments == null) {
-      await request.response.forbidden(message: 'Invalid path');
-      return;
+      throw const HttpError.forbidden('Invalid path');
     }
 
     var relative = segments.join('/');
@@ -92,8 +92,7 @@ class HttpStaticRoute extends HttpRoute {
       final targetDir = Directory(target);
 
       if (!_isInsideRoot(targetDir, rootPath)) {
-        await request.response.notFound(message: 'Not found');
-        return;
+        throw const HttpError.notFound();
       }
 
       if (defaultDocument != null) {
@@ -112,23 +111,20 @@ class HttpStaticRoute extends HttpRoute {
         );
         return;
       } else {
-        await request.response.notFound(message: 'Not found');
-        return;
+        throw const HttpError.notFound();
       }
     }
 
     if (allowedExtensions.isNotEmpty &&
         !allowedExtensions.contains(_HttpUtils.extensionOf(relative))) {
-      await request.response.forbidden(message: 'File type not allowed');
-      return;
+      throw const HttpError.forbidden('File type not allowed');
     }
 
     final file = File(target);
 
     if (targetStat.type != FileSystemEntityType.file ||
         !_isInsideRoot(file, rootPath)) {
-      await request.response.notFound(message: 'File not found');
-      return;
+      throw const HttpError.notFound('File not found');
     }
 
     await _sendFile(request, file, targetStat, cacheControl: cacheControl);
@@ -202,9 +198,25 @@ class HttpStaticRoute extends HttpRoute {
       ),
     );
 
+    final etag = 'W/"${stat.size}-${lastModified.millisecondsSinceEpoch}"';
+    final ifNoneMatch =
+        _HttpUtils.singleHeader(request.headers, HttpHeaders.ifNoneMatchHeader);
+
+    if (ifNoneMatch != null &&
+        ifNoneMatch.split(',').any((tag) {
+          final trimmed = tag.trim();
+          return trimmed == '*' || trimmed == etag;
+        })) {
+      request.response.headers.set(HttpHeaders.etagHeader, etag);
+      request.response.statusCode = HttpStatus.notModified;
+      await request.response.close();
+      return;
+    }
+
     final ifModifiedSince = request.headers.ifModifiedSince;
 
     if (ifModifiedSince != null && !lastModified.isAfter(ifModifiedSince)) {
+      request.response.headers.set(HttpHeaders.etagHeader, etag);
       request.response.statusCode = HttpStatus.notModified;
       await request.response.close();
       return;
@@ -213,6 +225,7 @@ class HttpStaticRoute extends HttpRoute {
     request.response.headers
       ..contentType = _HttpUtils.contentTypeFor(file.path)
       ..contentLength = stat.size
+      ..set(HttpHeaders.etagHeader, etag)
       ..set(HttpHeaders.lastModifiedHeader, HttpDate.format(lastModified))
       ..set('X-Content-Type-Options', 'nosniff');
 

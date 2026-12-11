@@ -95,6 +95,38 @@ void main() {
       );
 
       expect(second.statusCode, HttpStatus.notModified);
+
+      final etag = first.header('etag');
+      expect(etag, isNotNull);
+      final third = await server.get(
+        '/assets/hello.txt',
+        headers: {'if-none-match': etag!},
+      );
+      expect(third.statusCode, HttpStatus.notModified);
+    });
+
+    test('routes static 404/403 errors through LiteServer.errorHandler',
+        () async {
+      final server = await TestServer.start(
+        LiteServer(
+          errorHandler: (req, err) => req.response.json(
+            {'code': err.code, 'status': err.statusCode},
+            code: err.statusCode,
+          ),
+          routes: [
+            HttpStaticRoute(path: '/assets', directoryPath: public.path),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final missing = await server.get('/assets/missing.txt');
+      expect(missing.statusCode, HttpStatus.notFound);
+      expect(missing.json, {'code': 'NOT_FOUND', 'status': 404});
+
+      final dotfile = await server.get('/assets/.env');
+      expect(dotfile.statusCode, HttpStatus.forbidden);
+      expect(dotfile.json, {'code': 'FORBIDDEN', 'status': 403});
     });
 
     test('falls back to a binary content type for unknown extensions',

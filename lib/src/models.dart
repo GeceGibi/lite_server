@@ -18,6 +18,20 @@ class _HttpRouteMapper {
   }
 
   void _validateSchemaConfig() {
+    final routeMaxSize = route.maxRequestSize;
+    if (routeMaxSize != null && routeMaxSize <= 0) {
+      throw RangeError.value(routeMaxSize, 'maxRequestSize', 'must be > 0');
+    }
+
+    final routeTimeout = route.requestTimeout;
+    if (routeTimeout != null && routeTimeout.isNegative) {
+      throw ArgumentError.value(
+        routeTimeout,
+        'requestTimeout',
+        'must not be negative',
+      );
+    }
+
     final sample = schemaSample;
     if (sample == null) {
       return;
@@ -180,6 +194,7 @@ class HttpError implements Exception {
     this.code,
     this.details = const [],
     this.cause,
+    this.stackTrace,
   });
 
   const HttpError.badRequest(
@@ -203,10 +218,20 @@ class HttpError implements Exception {
     String? code = 'NOT_FOUND',
   ]) : this(HttpStatus.notFound, message, code: code);
 
+  const HttpError.methodNotAllowed([
+    String message = 'Method not allowed',
+    String? code = 'METHOD_NOT_ALLOWED',
+  ]) : this(HttpStatus.methodNotAllowed, message, code: code);
+
   const HttpError.conflict(
     String message, {
     String? code = 'CONFLICT',
   }) : this(HttpStatus.conflict, message, code: code);
+
+  const HttpError.unsupportedMediaType([
+    String message = 'Unsupported media type',
+    String? code = 'UNSUPPORTED_MEDIA_TYPE',
+  ]) : this(HttpStatus.unsupportedMediaType, message, code: code);
 
   const HttpError.tooManyRequests([
     String message = 'Too many requests',
@@ -218,6 +243,7 @@ class HttpError implements Exception {
   final String? code;
   final List<String> details;
   final Object? cause;
+  final StackTrace? stackTrace;
 
   @override
   String toString() => 'HttpError($statusCode): $message';

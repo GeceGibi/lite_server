@@ -5,6 +5,32 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-11
+
+### Added
+
+- Route-level `maxRequestSize` and `requestTimeout` overrides on `HttpRoute`
+  and `HttpRoute.typed*` (use `HttpRoute.noTimeout` for SSE/streaming).
+- `JsonContentTypeController` enforcing `application/json` (`415`) on mutating
+  requests (`allowMultipart`, `allowEmptyBody`, `excludePaths`).
+- Dynamic `originValidator` callback on `CsrfController` and
+  `CorsOriginController`.
+- `HttpField` options: `trim`, `nonBlank` (`string`), and `emptyAsNull`
+  (scalar `query`/`header`/`path` fields).
+- `LiteServer.close({drainTimeout, closeHttpServers})` for graceful request
+  draining on shutdown.
+- `HttpError.stackTrace`, `.methodNotAllowed`, and `.unsupportedMediaType`.
+- Weak `ETag` / `If-None-Match` (`304`) support on `HttpStaticRoute`.
+- Tested & documented index route (`path: ''`) support inside `HttpRoute.group`.
+
+### Changed
+
+- `CorsOriginController`, `CsrfController`, and `HttpStaticRoute` error
+  responses now throw `HttpError` so they flow uniformly through
+  `LiteServer.errorHandler`.
+- `413` `Content-Length` check now runs after global controllers so
+  `SecurityHeaders` and `CORS` headers are attached before returning `413`.
+
 ## [0.6.1] - 2026-12-11
 
 ### Added

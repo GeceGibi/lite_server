@@ -167,6 +167,31 @@ void main() {
       expect(response.header('access-control-expose-headers'), isNull);
     });
 
+    test('allows dynamic origins via originValidator with credentials',
+        () async {
+      final server = await serve([
+        CorsOriginController(
+          originValidator: (origin) => origin.startsWith('http://localhost:'),
+          allowCredentials: true,
+        ),
+      ]);
+      addTearDown(server.close);
+
+      final ok = await server.get(
+        '/x',
+        headers: {'origin': 'http://localhost:5173'},
+      );
+      expect(ok.header('access-control-allow-origin'), 'http://localhost:5173');
+      expect(ok.header('access-control-allow-credentials'), 'true');
+      expect(ok.header('vary'), contains('Origin'));
+
+      final bad = await server.get(
+        '/x',
+        headers: {'origin': 'https://evil.test'},
+      );
+      expect(bad.header('access-control-allow-origin'), isNull);
+    });
+
     test('refuses a method outside allowedMethods with an Allow header',
         () async {
       final server = await serve([
@@ -242,6 +267,35 @@ void main() {
       );
 
       expect(response.statusCode, HttpStatus.ok);
+    });
+
+    test('allows cross-site requests matched by originValidator', () async {
+      final server = await serve([
+        CsrfController(
+          originValidator: (origin) => origin.startsWith('http://100.'),
+        ),
+      ]);
+      addTearDown(server.close);
+
+      final ok = await server.send(
+        'POST',
+        '/x',
+        headers: {
+          'sec-fetch-site': 'cross-site',
+          'origin': 'http://100.80.71.16:3000',
+        },
+      );
+      expect(ok.statusCode, HttpStatus.ok);
+
+      final blocked = await server.send(
+        'POST',
+        '/x',
+        headers: {
+          'sec-fetch-site': 'cross-site',
+          'origin': 'https://evil.test',
+        },
+      );
+      expect(blocked.statusCode, HttpStatus.forbidden);
     });
 
     test('blocks mismatched Origin when Sec-Fetch-Site is absent', () async {
@@ -328,6 +382,81 @@ void main() {
       final response = await server.send('POST', '/x');
 
       expect(response.statusCode, HttpStatus.ok);
+    });
+  });
+
+  group('JsonContentTypeController', () {
+    test(
+        'enforces application/json on mutating methods and allows empty/multipart',
+        () async {
+      final server = await TestServer.start(
+        LiteServer(
+          errorHandler: (req, err) => req.response.json(
+            {'code': err.code, 'message': err.message},
+            code: err.statusCode,
+          ),
+          routes: [
+            HttpRoute.all(
+              path: '/items',
+              handler: (req, _) => req.response.ok(body: 'ok'),
+            ),
+            HttpRoute.post(
+              path: '/webhook',
+              handler: (req, _) => req.response.ok(body: 'raw'),
+            ),
+          ],
+        ),
+        controllers: [
+          JsonContentTypeController(excludePaths: const {'/webhook'}),
+        ],
+      );
+      addTearDown(server.close);
+
+      // GET passes without Content-Type
+      expect((await server.get('/items')).statusCode, HttpStatus.ok);
+
+      // Empty POST passes by default
+      expect((await server.send('POST', '/items')).statusCode, HttpStatus.ok);
+
+      // application/json passes
+      final jsonRes = await server.send(
+        'POST',
+        '/items',
+        body: '{}',
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+      expect(jsonRes.statusCode, HttpStatus.ok);
+
+      // multipart/form-data passes when allowMultipart is true
+      final mpRes = await server.send(
+        'POST',
+        '/items',
+        body: '--b--\r\n',
+        headers: {'content-type': 'multipart/form-data; boundary=b'},
+      );
+      expect(mpRes.statusCode, HttpStatus.ok);
+
+      // Excluded path passes with text/plain
+      final excluded = await server.send(
+        'POST',
+        '/webhook',
+        body: 'plain',
+        headers: {'content-type': 'text/plain'},
+      );
+      expect(excluded.statusCode, HttpStatus.ok);
+
+      // text/plain POST rejected with 415 through errorHandler
+      final bad = await server.send(
+        'POST',
+        '/items',
+        body: '{"csrf":true}',
+        headers: {'content-type': 'text/plain'},
+      );
+      expect(bad.statusCode, HttpStatus.unsupportedMediaType);
+      expect(bad.json, {
+        'code': 'UNSUPPORTED_MEDIA_TYPE',
+        'message': 'Content-Type must be application/json',
+      });
     });
   });
 

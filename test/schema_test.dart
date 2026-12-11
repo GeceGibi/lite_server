@@ -188,6 +188,32 @@ class _InvalidPathTypeSchema extends HttpSchema {
   List<HttpField<Object?>> get fields => [id];
 }
 
+class _ErgonomicFieldSchema extends HttpSchema {
+  final HttpField<String> name = HttpField.string(
+    'name',
+    trim: true,
+    nonBlank: true,
+    minLength: 2,
+  );
+  final HttpField<int> limit = HttpField.integer(
+    'limit',
+    source: FieldSource.query,
+    required: false,
+    defaultValue: 20,
+    emptyAsNull: true,
+  );
+  final HttpField<String> q = HttpField.string(
+    'q',
+    source: FieldSource.query,
+    required: false,
+    trim: true,
+    emptyAsNull: true,
+  );
+
+  @override
+  List<HttpField<Object?>> get fields => [name, limit, q];
+}
+
 void main() {
   group('HttpSchema validation', () {
     test('routes without schema accept arbitrary payloads unchanged', () async {
@@ -625,6 +651,42 @@ void main() {
       expect(res.statusCode, HttpStatus.badRequest);
       final details = (res.json! as Map)['details']! as List;
       expect(details.length, lessThanOrEqualTo(32));
+    });
+
+    test('supports trim, nonBlank, and emptyAsNull on HttpField', () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.typedPost<_ErgonomicFieldSchema>(
+              path: '/search',
+              schema: _ErgonomicFieldSchema.new,
+              handler: (req, _, input) => req.response.json({
+                'name': input.name.value,
+                'limit': input.limit.value,
+                'q': input.q.valueOrNull,
+              }),
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final ok = await server.send(
+        'POST',
+        '/search?limit=&q=',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'name': '  Ada  '}),
+      );
+      expect(ok.statusCode, HttpStatus.ok);
+      expect(ok.json, {'name': 'Ada', 'limit': 20, 'q': null});
+
+      final blank = await server.send(
+        'POST',
+        '/search',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'name': '     '}),
+      );
+      expect(blank.statusCode, HttpStatus.badRequest);
     });
 
     test('enforces maxBodyBytes, built-in errorMessage, meta, and validate()',

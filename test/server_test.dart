@@ -253,6 +253,145 @@ void main() {
         'message': 'Internal server error',
       });
     });
+
+    test(
+        '500 HttpError carries stackTrace and CORS/CSRF errors use errorHandler',
+        () async {
+      StackTrace? capturedStack;
+
+      final server = await TestServer.start(
+        LiteServer(
+          maxRequestSize: 16,
+          errorHandler: (req, err) {
+            if (err.statusCode == HttpStatus.internalServerError) {
+              capturedStack = err.stackTrace;
+            }
+            return req.response.json(
+              {'code': err.code, 'status': err.statusCode},
+              code: err.statusCode,
+            );
+          },
+          routes: [
+            HttpRoute.post(
+              path: '/echo',
+              handler: (req, _) async {
+                await req.readBodyAsBytes();
+                await req.response.ok();
+              },
+            ),
+            HttpRoute.get(
+              path: '/boom',
+              handler: (req, _) => throw StateError('fail'),
+            ),
+          ],
+        ),
+        controllers: [
+          CorsOriginController(allowedOrigins: const {'https://app.test'}),
+          CsrfController(trustedOrigins: const {'https://app.test'}),
+        ],
+      );
+      addTearDown(server.close);
+
+      // 413 includes CORS headers so browsers see 413 instead of CORS failure
+      final res413 = await server.send(
+        'POST',
+        '/echo',
+        body: 'x' * 5000,
+        headers: {
+          'origin': 'https://app.test',
+          'sec-fetch-site': 'cross-site',
+        },
+      );
+      expect(res413.statusCode, HttpStatus.requestEntityTooLarge);
+      expect(res413.header('access-control-allow-origin'), 'https://app.test');
+      expect(res413.json, {'code': 'PAYLOAD_TOO_LARGE', 'status': 413});
+
+      // CSRF rejection flows through errorHandler
+      final resCsrf = await server.send(
+        'POST',
+        '/echo',
+        headers: {
+          'origin': 'https://evil.test',
+          'sec-fetch-site': 'cross-site',
+        },
+      );
+      expect(resCsrf.statusCode, HttpStatus.forbidden);
+      expect(resCsrf.json, {'code': 'FORBIDDEN', 'status': 403});
+
+      // 500 captures stackTrace
+      await server.get('/boom');
+      expect(capturedStack, isNotNull);
+    });
+
+    test('route maxRequestSize and requestTimeout override defaults', () async {
+      final server = await TestServer.start(
+        LiteServer(
+          maxRequestSize: 16,
+          requestTimeout: const Duration(milliseconds: 100),
+          routes: [
+            HttpRoute.post(
+              path: '/big',
+              maxRequestSize: 1024,
+              handler: (req, _) async {
+                final body = await req.readBodyAsString();
+                await req.response.ok(body: '${body.length}');
+              },
+            ),
+            HttpRoute.get(
+              path: '/stream',
+              requestTimeout: HttpRoute.noTimeout,
+              handler: (req, _) async {
+                await Future<void>.delayed(const Duration(milliseconds: 200));
+                await req.response.ok(body: 'survived');
+              },
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      final bigRes = await server.send('POST', '/big', body: 'x' * 200);
+      expect(bigRes.statusCode, HttpStatus.ok);
+      expect(bigRes.body, '200');
+
+      final streamRes = await server.get('/stream');
+      expect(streamRes.statusCode, HttpStatus.ok);
+      expect(streamRes.body, 'survived');
+    });
+
+    test('close() drains in-flight requests gracefully', () async {
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final app = LiteServer(
+        routes: [
+          HttpRoute.get(
+            path: '/slow',
+            handler: (req, _) async {
+              entered.complete();
+              await release.future;
+              await req.response.ok(body: 'drained');
+            },
+          ),
+        ],
+      )..listen(httpServer, logStartup: false);
+
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+
+      final reqFuture = client
+          .getUrl(Uri.parse('http://127.0.0.1:${httpServer.port}/slow'))
+          .then((r) => r.close())
+          .then((res) => res.transform(const SystemEncoding().decoder).join());
+
+      await entered.future;
+      final closeFuture = app.close(drainTimeout: const Duration(seconds: 2));
+      release.complete();
+
+      expect(await reqFuture, 'drained');
+      await closeFuture;
+      expect(app.activeRequests, 0);
+    });
   });
 
   group('controllers', () {

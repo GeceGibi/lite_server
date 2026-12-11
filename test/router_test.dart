@@ -84,6 +84,53 @@ void main() {
       expect(server.routeMap['/v1/items'], hasLength(2));
     });
 
+    test('supports index routes (path: empty) inside HttpRoute.group',
+        () async {
+      final server = await TestServer.start(
+        LiteServer(
+          routes: [
+            HttpRoute.group(
+              path: '/users/<id>',
+              routes: [
+                HttpRoute.get(
+                  path: '',
+                  handler: (req, payload) => req.response.json({
+                    'op': 'get',
+                    'id': payload.parameter('id'),
+                  }),
+                ),
+                HttpRoute.delete(
+                  path: '',
+                  handler: (req, payload) => req.response.json({
+                    'op': 'delete',
+                    'id': payload.parameter('id'),
+                  }),
+                ),
+                HttpRoute.get(
+                  path: 'detail',
+                  handler: (req, payload) => req.response.json({
+                    'op': 'detail',
+                    'id': payload.parameter('id'),
+                  }),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      addTearDown(server.close);
+
+      expect((await server.get('/users/9')).json, {'op': 'get', 'id': '9'});
+      expect(
+        (await server.send('DELETE', '/users/9')).json,
+        {'op': 'delete', 'id': '9'},
+      );
+      expect(
+        (await server.get('/users/9/detail')).json,
+        {'op': 'detail', 'id': '9'},
+      );
+    });
+
     test('rejects a duplicated path parameter name', () {
       expect(
         () => LiteServer(
